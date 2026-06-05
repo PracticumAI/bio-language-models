@@ -35,9 +35,9 @@ dependencies:
   # PyTorch (CPU by default)
   # For GPU on clusters, install CUDA-specific build separately
   # -----------------------
-  - pytorch
-  - torchvision
-  - torchaudio
+  - pytorch=2.1.*
+  - torchvision=0.16.*
+  - torchaudio=2.1.*
 
   # -----------------------
   # Utilities
@@ -46,13 +46,14 @@ dependencies:
 
   - pip:
       # Hugging Face ecosystem
-      - transformers>=4.40
+      # DNABERT-2 custom code was published against Transformers 4.28.x.
+      - transformers==4.28.1
+      - tokenizers==0.13.3
       - datasets
       - evaluate
       - accelerate
       - huggingface-hub
       - safetensors
-      - tokenizers
       - sentencepiece
       - peft
 
