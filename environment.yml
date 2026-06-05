@@ -1,4 +1,4 @@
-name: biotm3
+name: BioAI
 channels:
   - conda-forge
   - pytorch
@@ -50,10 +50,16 @@ dependencies:
       - datasets
       - evaluate
       - accelerate
-      - huggingface_hub
+      - huggingface-hub
       - safetensors
       - tokenizers
       - sentencepiece
+      - peft
+
+      # State-space architecture notebook extras
+      - mamba-ssm
+      - causal-conv1d
+      - caduceus
 
       # Bio sequence tools
       - biopython
