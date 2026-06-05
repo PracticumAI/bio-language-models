@@ -56,10 +56,15 @@ dependencies:
       - sentencepiece
       - peft
 
-      # State-space architecture notebook extras
-      - mamba-ssm
-      - causal-conv1d
-      - caduceus
+      # State-space architecture notebook extras (optional)
+      # NOTE: mamba-ssm / causal-conv1d frequently require platform-specific
+      # wheels or a local CUDA build toolchain. Keeping them out of mandatory
+      # env creation prevents CondaEnvException during `conda env create`.
+      # Install only on systems that support them.
+      # Example (after env creation):
+      #   pip install caduceus mamba-ssm causal-conv1d
+      # If pip tries to build wheels and fails, use compatible prebuilt wheels
+      # for your CUDA/PyTorch stack or skip these optional components.
 
       # Bio sequence tools
       - biopython
