@@ -1,5 +1,5 @@
 """
-dna_utils.py -- helpers for the DNA-model notebooks (DNA_03 so far).
+dna_utils.py -- helpers for the DNA-model notebooks (used by the DNA_Models notebooks).
 
 Keep this file in the same folder as the notebooks.
 
