@@ -10,6 +10,8 @@ dependencies:
   # -----------------------
   - python=3.11
   - pip
+  - setuptools>=70.1
+  - wheel
 
   # -----------------------
   # Scientific Python
@@ -31,20 +33,21 @@ dependencies:
   - jupyterlab
   - ipywidgets
 
-  # -----------------------
-  # PyTorch (CPU by default)
-  # For GPU on clusters, install CUDA-specific build separately
-  # -----------------------
-  - pytorch=2.1.*
-  - torchvision=0.16.*
-  - torchaudio=2.1.*
 
   # -----------------------
   # Utilities
   # -----------------------
   - requests
+  - ninja
 
   - pip:
+        # -----------------------
+      # PyTorch (CPU by default)
+      # For GPU on clusters, install CUDA-specific build separately
+      # -----------------------
+      - torch
+      - torchvision
+      - torchaudio
       # Hugging Face ecosystem
       # DNABERT-2 custom code was published against Transformers 4.28.x.
       - transformers==4.28.1
@@ -57,15 +60,12 @@ dependencies:
       - sentencepiece
       - peft
 
-      # State-space architecture notebook extras (optional)
-      # NOTE: mamba-ssm / causal-conv1d frequently require platform-specific
-      # wheels or a local CUDA build toolchain. Keeping them out of mandatory
-      # env creation prevents CondaEnvException during `conda env create`.
-      # Install only on systems that support them.
-      # Example (after env creation):
-      #   pip install caduceus mamba-ssm causal-conv1d
-      # If pip tries to build wheels and fails, use compatible prebuilt wheels
-      # for your CUDA/PyTorch stack or skip these optional components.
+
+      # State-space architecture notebook dependencies (Caduceus)
+      # These provide the `mamba_ssm` runtime used by Caduceus remote code.
+      # On some systems, wheels may be unavailable and pip may try local builds.
+      - mamba-ssm
+      - causal-conv1d
 
       # Bio sequence tools
       - biopython
