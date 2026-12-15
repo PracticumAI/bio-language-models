@@ -9,6 +9,9 @@ What lives here (so the notebooks can stay focused on the story):
   * zero-shot scoring of single-nucleotide variants with
         - Nucleotide Transformer (masked language model over non-overlapping 6-mers)
         - HyenaDNA (causal language model over single nucleotides)
+  * labelled DNA classification tasks (GenomicBenchmarks): pre-staged lookup, then download
+  * frozen embeddings from Nucleotide Transformer, DNABERT-2 and HyenaDNA; linear probes with confidence intervals
+  * a small, dependency-free LoRA implementation and training loop (for the frozen-vs-fine-tuned comparison)
   * simple "no-AI" baselines (substitution type, GC change, CpG, distance from the edge)
   * small statistics helpers (Spearman with bootstrap CI, AUC with bootstrap CI)
 
@@ -528,3 +531,418 @@ def shuffle_null_spearman(x, y, n_perm=1000, seed=0):
     x, y = x[ok], y[ok]
     vals = [spearman(rng.permutation(x), y) for _ in range(n_perm)]
     return tuple(np.nanpercentile(vals, [2.5, 97.5]))
+
+
+# =============================================================================================
+# 5. Labelled DNA classification tasks (GenomicBenchmarks, Gresova et al. 2023, BMC Genomic Data 24:25)
+# =============================================================================================
+GB_TASKS = {
+    "human_nontata_promoters": "human promoters (non-TATA) vs. sequences that are not promoters; 251 bp",
+    "human_enhancers_cohn":    "human enhancers (Cohn et al. 2018) vs. matched negatives; ~500 bp",
+}
+GB_HF_REPO = "katarinagresova/Genomic_Benchmarks_{name}"        # Hugging Face dataset id
+
+
+def _read_table(path: Path) -> pd.DataFrame:
+    p = str(path)
+    if p.endswith(".parquet"):
+        return pd.read_parquet(path)
+    return pd.read_csv(path, sep="\t" if p.endswith((".tsv", ".tsv.gz")) else ",")
+
+
+def _standardise(df: pd.DataFrame) -> pd.DataFrame:
+    """Find the DNA column and the label column whatever they are called -> columns 'seq' (upper-case ACGTN) and 'label' (0/1)."""
+    seq_col = None
+    for c in df.columns:
+        if df[c].dtype == object or str(df[c].dtype).startswith("str"):
+            sample = "".join(df[c].astype(str).head(20)).upper()
+            if sample and set(sample) <= set("ACGTN"):
+                seq_col = c
+                break
+    if seq_col is None:
+        raise ValueError(f"No DNA column found in columns {list(df.columns)}")
+    lab_candidates = [c for c in df.columns if c != seq_col and pd.api.types.is_integer_dtype(df[c])]
+    pref = [c for c in lab_candidates if c.lower() in ("label", "labels", "y", "class")]
+    lab_col = (pref or lab_candidates or [None])[0]
+    if lab_col is None:
+        raise ValueError(f"No integer label column found in columns {list(df.columns)}")
+    out = pd.DataFrame({"seq": df[seq_col].astype(str).str.upper(), "label": df[lab_col].astype(int)})
+    return out.reset_index(drop=True)
+
+
+def _find_task_files(name: str, base: Path):
+    """(train_path, test_path) if both splits are found under `base`; the two may use different formats."""
+    for sub in ("", "genomic_benchmarks", "dna", "mpra"):
+        root = base / sub if sub else base
+        found = {}
+        for split in ("train", "test"):
+            for ext in (".parquet", ".csv", ".tsv"):
+                for p in (root / f"{name}_{split}{ext}", root / name / f"{split}{ext}"):
+                    if p.is_file() and split not in found:
+                        found[split] = p
+        if len(found) == 2:
+            return found["train"], found["test"]
+    return None
+
+
+def locate_or_download_task(name: str, search_dirs, local_dir, log=print):
+    """
+    Return (train_df, test_df), each with columns seq, label.
+    Order: 1) pre-staged folder holding `<name>_train/_test` (.parquet/.csv/.tsv, or `<name>/train.*`, `<name>/test.*`)
+           2) the local data folder from an earlier run  3) download from the Hugging Face hub (needs `datasets`).
+    """
+    local_dir = Path(local_dir)
+    for base in clean_dirs(search_dirs):
+        if base.is_dir():
+            f = _find_task_files(name, base)
+            if f:
+                log(f"✅ {name}: pre-staged copy in {f[0].parent}")
+                return _standardise(_read_table(f[0])), _standardise(_read_table(f[1]))
+    f = _find_task_files(name, local_dir)
+    if f:
+        log(f"✅ {name}: already downloaded in {local_dir}")
+        return _standardise(_read_table(f[0])), _standardise(_read_table(f[1]))
+    repo = GB_HF_REPO.format(name=name)
+    log(f"⬇️  {name} is not pre-staged; downloading it from the Hugging Face hub ({repo}).")
+    try:
+        from datasets import load_dataset
+        ds = load_dataset(repo)
+        tr, te = _standardise(ds["train"].to_pandas()), _standardise(ds["test"].to_pandas())
+    except Exception as e:
+        raise RuntimeError(
+            f"Could not get {name} ({type(e).__name__}: {str(e)[:200]}).\n"
+            f"Fix: obtain the dataset by hand (Python package `genomic-benchmarks`, or the hub dataset {repo}), save the "
+            f"two splits as `{name}_train.csv` and `{name}_test.csv` (columns: seq,label) in one of the PRESTAGED_DIRS "
+            f"or in {local_dir}, and re-run this cell.") from None
+    local_dir.mkdir(parents=True, exist_ok=True)
+    tr.to_csv(local_dir / f"{name}_train.csv", index=False)
+    te.to_csv(local_dir / f"{name}_test.csv", index=False)
+    log(f"✅ saved to {local_dir}")
+    return tr, te
+
+
+def stratified_subsample(df: pd.DataFrame, n: int, seed: int = 0) -> pd.DataFrame:
+    """n rows, keeping the class proportions (all rows if n >= len(df))."""
+    if n is None or n >= len(df):
+        return df.reset_index(drop=True)
+    parts = [g.sample(max(1, round(n * len(g) / len(df))), random_state=seed) for _, g in df.groupby("label")]
+    return pd.concat(parts).sample(frac=1.0, random_state=seed).reset_index(drop=True)
+
+
+# =============================================================================================
+# 6. Frozen embeddings
+# =============================================================================================
+def load_encoder(kind: str, name: str, device):
+    """
+    Load a DNA language model as a *feature extractor* (no language-modelling head needed).
+      kind = 'nt'        Nucleotide Transformer (non-overlapping 6-mers)
+      kind = 'dnabert2'  DNABERT-2 (byte-pair encoding; custom code, trust_remote_code)
+      kind = 'hyena'     HyenaDNA (one token per base; custom code, trust_remote_code)
+    """
+    from transformers import AutoModel, AutoTokenizer
+    remote = kind in ("dnabert2", "hyena")
+    tok = AutoTokenizer.from_pretrained(name, trust_remote_code=remote)
+    model = _freeze(AutoModel.from_pretrained(name, trust_remote_code=remote), device)
+    return dict(kind=kind, name=name, tok=tok, model=model, device=device,
+                n_params=sum(p.numel() for p in model.parameters()),
+                supports_layers=(kind == "nt"))
+
+
+def _tokenize_batch(bundle, seqs, max_len=None):
+    tok = bundle["tok"]
+    kw = dict(return_tensors="pt", padding=True, truncation=True)
+    if max_len:
+        kw["max_length"] = max_len
+    enc = tok(list(seqs), **kw)
+    return enc
+
+
+def embed_sequences(bundle, seqs, layers=(-1,), batch_size: int = 32, max_tokens=None, progress=None) -> dict:
+    """
+    Mean-pooled embeddings (one vector per sequence) from the requested layers (-1 = last; negative or 0..n).
+    Padding and special tokens are excluded from the average. Returns {layer: array (N, hidden)}.
+    DNABERT-2 and HyenaDNA are read from their last layer only; asking for others raises.
+    """
+    import torch
+    model, device = bundle["model"], bundle["device"]
+    if not bundle["supports_layers"] and any(l != -1 for l in layers):
+        raise ValueError(f"{bundle['name']} is read from its last layer only; use layers=(-1,).")
+    out = {l: [] for l in layers}
+    it = range(0, len(seqs), batch_size)
+    if progress is not None:
+        it = progress(it)
+    tok = bundle["tok"]
+    special = set(getattr(tok, "all_special_ids", []) or [])
+    with torch.no_grad():
+        for s in it:
+            enc = _tokenize_batch(bundle, seqs[s:s + batch_size], max_tokens)
+            ids = enc["input_ids"].to(device)
+            att = enc["attention_mask"].to(device)
+            keep = att.clone()
+            for sid in special:
+                keep = keep * (ids != sid)
+            kw = {} if bundle["kind"] == "hyena" else {"attention_mask": att}     # HyenaDNA's forward takes no mask
+            if bundle["supports_layers"]:
+                hs = model(input_ids=ids, output_hidden_states=True, **kw).hidden_states
+            else:
+                hs = None
+                last = model(input_ids=ids, **kw)[0]
+            w = keep.unsqueeze(-1).float()
+            denom = w.sum(dim=1).clamp(min=1.0)
+            for l in layers:
+                h = hs[l] if hs is not None else last
+                out[l].append(((h.float() * w).sum(dim=1) / denom).cpu().numpy())
+    return {l: np.concatenate(v) for l, v in out.items()}
+
+
+# =============================================================================================
+# 7. Probes, baselines and metrics for classification
+# =============================================================================================
+def kmer_features(seqs, k: int = 4):
+    """Normalised k-mer frequency vectors (the classic no-neural-network DNA baseline)."""
+    from sklearn.feature_extraction.text import CountVectorizer
+    vec = CountVectorizer(analyzer="char", ngram_range=(k, k), lowercase=False)
+    return vec
+
+
+def fit_probe(Xtr, ytr, Xval, yval, Cs=(0.01, 0.1, 1.0, 10.0), seed: int = 0):
+    """Standardise features, then a logistic regression whose strength C is chosen on the validation split."""
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.metrics import roc_auc_score
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+    best, best_auc = None, -1.0
+    for C in Cs:
+        m = make_pipeline(StandardScaler(), LogisticRegression(C=C, max_iter=2000, random_state=seed))
+        m.fit(Xtr, ytr)
+        auc = roc_auc_score(yval, m.predict_proba(Xval)[:, 1])
+        if auc > best_auc:
+            best, best_auc = (m, C), auc
+    return best[0], best[1], best_auc
+
+
+def classification_metrics(y, p) -> dict:
+    """Accuracy, Matthews correlation coefficient and ROC AUC from true labels y and P(class 1)."""
+    from sklearn.metrics import accuracy_score, matthews_corrcoef, roc_auc_score
+    y, p = np.asarray(y).astype(int), np.asarray(p, float)
+    pred = (p >= 0.5).astype(int)
+    return dict(accuracy=float(accuracy_score(y, pred)), mcc=float(matthews_corrcoef(y, pred)), auc=float(roc_auc_score(y, p)))
+
+
+def metrics_ci(y, p, n_boot: int = 1000, seed: int = 0, alpha: float = 0.05) -> dict:
+    """The same metrics with percentile-bootstrap confidence intervals (resampling test sequences)."""
+    y, p = np.asarray(y).astype(int), np.asarray(p, float)
+    base = classification_metrics(y, p)
+    rng = np.random.default_rng(seed)
+    boots = {k: [] for k in base}
+    n = len(y)
+    for _ in range(n_boot):
+        i = rng.integers(0, n, n)
+        if y[i].min() == y[i].max():
+            continue
+        m = classification_metrics(y[i], p[i])
+        for k in base:
+            boots[k].append(m[k])
+    out = {}
+    for k, v in base.items():
+        lo, hi = np.percentile(boots[k], [100 * alpha / 2, 100 * (1 - alpha / 2)])
+        out[k] = (v, float(lo), float(hi))
+    return out
+
+
+def paired_auc_difference(y, p_a, p_b, n_boot: int = 1000, seed: int = 0, alpha: float = 0.05):
+    """AUC(a) - AUC(b) on the SAME test sequences, with a bootstrap CI. If the CI excludes 0, the models really differ."""
+    from sklearn.metrics import roc_auc_score
+    y, p_a, p_b = np.asarray(y).astype(int), np.asarray(p_a, float), np.asarray(p_b, float)
+    d0 = roc_auc_score(y, p_a) - roc_auc_score(y, p_b)
+    rng = np.random.default_rng(seed)
+    n = len(y)
+    diffs = []
+    for _ in range(n_boot):
+        i = rng.integers(0, n, n)
+        if y[i].min() == y[i].max():
+            continue
+        diffs.append(roc_auc_score(y[i], p_a[i]) - roc_auc_score(y[i], p_b[i]))
+    lo, hi = np.percentile(diffs, [100 * alpha / 2, 100 * (1 - alpha / 2)])
+    return float(d0), float(lo), float(hi)
+
+
+# =============================================================================================
+# 8. LoRA, written out in full (so there is nothing hidden) + a small fine-tuning loop
+# =============================================================================================
+def _make_lora_class():
+    import torch
+    import torch.nn as nn
+
+    class _LoRALinear(nn.Module):
+        """y = W x + (alpha/r) * B(A(x)): the original weight W stays frozen; only the tiny matrices A and B learn."""
+        def __init__(self, base: nn.Linear, r: int = 8, alpha: int = 16, dropout: float = 0.1):
+            super().__init__()
+            self.base = base
+            for p in self.base.parameters():
+                p.requires_grad_(False)
+            self.A = nn.Linear(base.in_features, r, bias=False)
+            self.B = nn.Linear(r, base.out_features, bias=False)
+            nn.init.kaiming_uniform_(self.A.weight, a=5 ** 0.5)
+            nn.init.zeros_(self.B.weight)                       # starts as an exact copy of the pre-trained model
+            self.scale = alpha / r
+            self.drop = nn.Dropout(dropout)
+
+        def forward(self, x):
+            return self.base(x) + self.B(self.A(self.drop(x))) * self.scale
+
+    return _LoRALinear
+
+
+def add_lora(model, target_names=("query", "value"), r: int = 8, alpha: int = 16, dropout: float = 0.1) -> int:
+    """Wrap every nn.Linear whose attribute name is in `target_names` with LoRA. Returns how many were wrapped."""
+    import torch.nn as nn
+    cls = _make_lora_class()
+    n = 0
+    for module in list(model.modules()):
+        for child_name, child in list(module.named_children()):
+            if child_name in target_names and isinstance(child, nn.Linear):
+                setattr(module, child_name, cls(child, r=r, alpha=alpha, dropout=dropout))
+                n += 1
+    if n == 0:
+        raise ValueError(f"No Linear layers named {target_names} found; this architecture uses other names.")
+    return n
+
+
+def count_trainable(model) -> tuple:
+    tot = sum(p.numel() for p in model.parameters())
+    tr = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    return tr, tot
+
+
+def _make_classifier_class():
+    import torch
+    import torch.nn as nn
+
+    class _SeqClassifier(nn.Module):
+        """Encoder -> mean pooling over real tokens -> linear layer -> 2 classes."""
+        def __init__(self, encoder, hidden: int, n_classes: int = 2):
+            super().__init__()
+            self.encoder = encoder
+            self.head = nn.Linear(hidden, n_classes)
+
+        def forward(self, input_ids, attention_mask, keep=None):
+            h = self.encoder(input_ids=input_ids, attention_mask=attention_mask).last_hidden_state
+            w = (attention_mask if keep is None else keep).unsqueeze(-1).to(h.dtype)
+            pooled = (h * w).sum(1) / w.sum(1).clamp(min=1.0)
+            return self.head(pooled)
+
+    return _SeqClassifier
+
+
+def finetune_classifier(bundle, train_df, val_df, test_df, mode: str = "lora", epochs: int = 3, lr: float = 1e-4,
+                        batch_size: int = 16, r: int = 8, alpha: int = 16, seed: int = 0, max_tokens=None,
+                        patience: int = 2, log=print):
+    """
+    Fine-tune a copy of the encoder in `bundle` on (seq,label) rows.  mode='lora': only LoRA matrices + head learn;
+    mode='head': only the head learns on top of the frozen encoder, with the same training loop (a fair control).
+    Early stopping on validation AUC. Returns dict(test_prob=..., val_auc=..., trainable=..., total=..., epochs_run=...).
+    """
+    import copy
+    import torch
+    import torch.nn as nn
+    from sklearn.metrics import roc_auc_score
+    if bundle["kind"] != "nt":
+        raise ValueError("finetune_classifier is written for the Nucleotide Transformer (query/value attention layers).")
+    device = bundle["device"]
+    torch.manual_seed(seed)
+    rng = np.random.default_rng(seed)
+    enc = copy.deepcopy(bundle["model"]).to(device)
+    for p in enc.parameters():
+        p.requires_grad_(False)
+    if mode == "lora":
+        add_lora(enc, r=r, alpha=alpha)
+        enc.to(device)
+    hidden = int(enc.config.hidden_size)
+    model = _make_classifier_class()(enc, hidden).to(device)
+    params = [p for p in model.parameters() if p.requires_grad]
+    trainable, total = count_trainable(model)
+    opt = torch.optim.AdamW(params, lr=lr, weight_decay=0.01)
+    train_names = {n for n, p in model.named_parameters() if p.requires_grad}
+    tok = bundle["tok"]
+    special = set(getattr(tok, "all_special_ids", []) or [])
+
+    def batches(df, shuffle):
+        idx = rng.permutation(len(df)) if shuffle else np.arange(len(df))
+        for s in range(0, len(df), batch_size):
+            part = df.iloc[idx[s:s + batch_size]]
+            enc_ = _tokenize_batch(bundle, part["seq"].tolist(), max_tokens)
+            ids, att = enc_["input_ids"].to(device), enc_["attention_mask"].to(device)
+            keep = att.clone()
+            for sid in special:
+                keep = keep * (ids != sid)
+            yield ids, att, keep, torch.tensor(part["label"].to_numpy()).to(device)
+
+    def predict(df):
+        model.eval()
+        out = []
+        with torch.no_grad():
+            for ids, att, keep, _ in batches(df, False):
+                out.append(torch.softmax(model(ids, att, keep).float(), -1)[:, 1].cpu().numpy())
+        return np.concatenate(out)
+
+    best_auc, best_state, bad, ran = -1.0, None, 0, 0
+    for ep in range(epochs):
+        model.train()
+        losses = []
+        for ids, att, keep, y in batches(train_df, True):
+            loss = nn.functional.cross_entropy(model(ids, att, keep).float(), y)
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+            losses.append(loss.item())
+        ran += 1
+        vauc = roc_auc_score(val_df["label"], predict(val_df))
+        log(f"   epoch {ep + 1}/{epochs}: train loss {np.mean(losses):.3f} | validation AUC {vauc:.3f}")
+        if vauc > best_auc:
+            best_auc, bad = vauc, 0
+            best_state = {k: v.detach().clone() for k, v in model.state_dict().items() if k in train_names}
+        else:
+            bad += 1
+            if bad >= patience:
+                break
+    if best_state is not None:
+        model.load_state_dict(best_state, strict=False)
+    res = dict(test_prob=predict(test_df), val_auc=float(best_auc), trainable=trainable, total=total, epochs_run=ran)
+    del model, enc, opt
+    return res
+
+
+def embed_cached(results_dir, label: str, bundle, seqs, layers=(-1,), max_tokens=None, batch_size: int = 32, progress=None):
+    """`embed_sequences` with an on-disk cache keyed by (model label, layers, the exact sequences)."""
+    seqs = list(seqs)
+    h = hashlib.sha256(("\n".join(seqs) + f"|{layers}|{max_tokens}").encode()).hexdigest()[:12]
+    d = Path(results_dir) / "dna_cache"
+    d.mkdir(parents=True, exist_ok=True)
+    path = d / (re.sub(r"[^A-Za-z0-9._-]+", "_", f"emb__{label}__{len(seqs)}__{h}") + ".npz")
+    if path.is_file():
+        z = np.load(path)
+        return {int(k[1:].replace("m", "-")): z[k] for k in z.files}, True
+    out = embed_sequences(bundle, seqs, layers=layers, batch_size=batch_size, max_tokens=max_tokens, progress=progress)
+    np.savez(path, **{f"L{str(l).replace('-', 'm')}": v for l, v in out.items()})
+    return out, False
+
+
+def kmer_probe_scores(train_seqs, ytr, val_seqs, yval, test_seqs, ks=(3, 4, 5, 6), seed: int = 0):
+    """The no-neural-network baseline: k-mer frequency vectors -> standardise -> logistic regression.
+    k and the regularisation strength are chosen on the validation split. Returns (test_prob, chosen_k, val_auc)."""
+    from sklearn.feature_extraction.text import CountVectorizer
+    best = None
+    for k in ks:
+        vec = CountVectorizer(analyzer="char", ngram_range=(k, k), lowercase=False)
+        Xtr = vec.fit_transform(train_seqs).astype(np.float32).toarray()
+        Xtr /= np.maximum(Xtr.sum(1, keepdims=True), 1)
+        Xval = vec.transform(val_seqs).astype(np.float32).toarray()
+        Xval /= np.maximum(Xval.sum(1, keepdims=True), 1)
+        m, C, vauc = fit_probe(Xtr, ytr, Xval, yval, seed=seed)
+        if best is None or vauc > best[0]:
+            best = (vauc, k, vec, m)
+    vauc, k, vec, m = best
+    Xte = vec.transform(test_seqs).astype(np.float32).toarray()
+    Xte /= np.maximum(Xte.sum(1, keepdims=True), 1)
+    return m.predict_proba(Xte)[:, 1], k, vauc
