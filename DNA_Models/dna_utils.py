@@ -9,6 +9,8 @@ What lives here (so the notebooks can stay focused on the story):
   * zero-shot scoring of single-nucleotide variants with
         - Nucleotide Transformer (masked language model over non-overlapping 6-mers)
         - HyenaDNA (causal language model over single nucleotides)
+        - NTv3 (masked language model over single nucleotides; added for DNA_05)
+        - Evo 2 (causal language model over single nucleotides; optional, needs the `evo2` package and a CUDA GPU)
   * labelled DNA classification tasks (GenomicBenchmarks): pre-staged lookup, then download
   * frozen embeddings from Nucleotide Transformer, DNABERT-2 and HyenaDNA; linear probes with confidence intervals
   * a small, dependency-free LoRA implementation and training loop (for the frozen-vs-fine-tuned comparison)
@@ -946,3 +948,122 @@ def kmer_probe_scores(train_seqs, ytr, val_seqs, yval, test_seqs, ks=(3, 4, 5, 6
     Xte = vec.transform(test_seqs).astype(np.float32).toarray()
     Xte /= np.maximum(Xte.sum(1, keepdims=True), 1)
     return m.predict_proba(Xte)[:, 1], k, vauc
+
+
+# =============================================================================================
+# 9. Newer models: Nucleotide Transformer v3 (masked, single-nucleotide) and Evo 2 (causal, single-nucleotide)
+#    Used by DNA_05. NOT exercised against the real checkpoints when this was written (no Hugging Face access on
+#    the authoring machine): the logic is tested with tiny random stand-in models, see the notes in README.md.
+# =============================================================================================
+def load_ntv3(name: str, device):
+    """Load an NTv3 masked language model (needs trust_remote_code; the weights may be gated: accept the terms on the
+    model page and log in first). NTv3 reads one token per base; inputs must be padded to a multiple of 128.
+    Returns a bundle for `ntv3_snv_llr`."""
+    from transformers import AutoModelForMaskedLM, AutoTokenizer
+    tok = AutoTokenizer.from_pretrained(name, trust_remote_code=True)
+    model = _freeze(AutoModelForMaskedLM.from_pretrained(name, trust_remote_code=True), device)
+    ids = list(tok("ACGT", add_special_tokens=False)["input_ids"])
+    if len(ids) != 4 or len(set(ids)) != 4:
+        raise ValueError(f"Expected one distinct token per nucleotide, got {ids} for 'ACGT'.")
+    if tok.mask_token_id is None:
+        raise ValueError("The tokenizer has no mask token, so masked-position scoring is not possible.")
+    return dict(kind="ntv3", name=name, tok=tok, model=model, device=device, base_ids=ids,
+                mask_id=int(tok.mask_token_id), n_params=sum(p.numel() for p in model.parameters()))
+
+
+def ntv3_snv_llr(bundle, seq: str, batch_size: int = 16, progress=None) -> np.ndarray:
+    """
+    Score every single-nucleotide change with a masked single-nucleotide model: hide the base at position p, read the
+    model's distribution over A/C/G/T there, LLR = log p(alt) - log p(ref). One forward pass per position (all four
+    letters come from the same pass). Returns (L, 4); NaN for the reference base and for non-ACGT positions.
+    """
+    import torch
+    tok, model, device = bundle["tok"], bundle["model"], bundle["device"]
+    L = len(seq)
+    enc = tok(seq, add_special_tokens=False, padding=True, pad_to_multiple_of=128, return_tensors="pt")
+    ids = enc["input_ids"][0].cpu().numpy().astype(np.int64)
+    att = enc["attention_mask"][0].cpu().numpy() if "attention_mask" in enc else np.ones_like(ids)
+    if int(att.sum()) != L:
+        raise ValueError("Tokenizer did not give one token per base (check the sequence for odd characters).")
+    base_ids = np.array(bundle["base_ids"])
+    out = np.full((L, 4), np.nan)
+    todo = [p for p in range(L) if seq[p] in BASE_INDEX]
+    it = range(0, len(todo), batch_size)
+    if progress is not None:
+        it = progress(it)
+    with torch.no_grad():
+        for s in it:
+            part = todo[s:s + batch_size]
+            x = np.repeat(ids[None, :], len(part), axis=0)
+            x[np.arange(len(part)), part] = bundle["mask_id"]
+            m = np.repeat(att[None, :], len(part), axis=0)
+            logits = model(input_ids=torch.as_tensor(x).to(device),
+                           attention_mask=torch.as_tensor(m).to(device)).logits.float()
+            row = logits[torch.arange(len(part)), torch.as_tensor(part)]              # (batch, vocab) at the hidden position
+            lp = torch.log_softmax(row, dim=-1)[:, torch.as_tensor(base_ids).to(device)].cpu().numpy()   # (batch, 4)
+            for r, p in enumerate(part):
+                ref = BASE_INDEX[seq[p]]
+                for b in range(4):
+                    if b != ref:
+                        out[p, b] = lp[r, b] - lp[r, ref]
+    return out
+
+
+class _FnTokenizer:
+    """Wraps a tokenize-function so it can be called like a Hugging Face tokenizer (only what `hyena_snv_llr` needs)."""
+    def __init__(self, fn):
+        self.fn = fn
+
+    def __call__(self, seq, add_special_tokens=False, **_):
+        return {"input_ids": list(self.fn(seq))}
+
+
+def load_evo2(name: str, device, require_cuda: bool = True):
+    """Load an Evo 2 model through the `evo2` package (pip install evo2; see its README for the flash-attn step).
+    The 7B models run in bfloat16 on any supported CUDA GPU; the 1B / 20B / 40B models need FP8 (Hopper GPUs).
+    Returns a bundle that `causal_snv_llr` (alias of `hyena_snv_llr`) can score: one token per base, causal."""
+    import torch
+    try:
+        from evo2 import Evo2
+    except ImportError as e:
+        raise ImportError("The `evo2` package is not installed (pip install evo2; needs Linux, CUDA, flash-attn). "
+                          "Skip this model, or use the hosted NVIDIA API instead.") from e
+    if require_cuda and not torch.cuda.is_available():
+        raise RuntimeError("Evo 2 needs a CUDA GPU (the 7B model in bf16 needs a large-memory one).")
+    evo = Evo2(name)
+
+    class _Wrap(torch.nn.Module):
+        def __init__(self, evo_model):
+            super().__init__()
+            self.evo = evo_model
+
+        def forward(self, input_ids=None, **_):
+            from types import SimpleNamespace
+            outputs, _ = self.evo(input_ids)
+            return SimpleNamespace(logits=outputs[0])           # (batch, length, vocab), as in the Evo 2 README
+
+    tok = _FnTokenizer(evo.tokenizer.tokenize)
+    base_ids = list(tok("ACGT")["input_ids"])
+    if len(base_ids) != 4:
+        raise ValueError(f"Expected one token per nucleotide, got {len(base_ids)} for 'ACGT'.")
+    try:
+        n_params = sum(p.numel() for p in evo.model.parameters())
+    except Exception:
+        n_params = None
+    dev = torch.device("cuda:0") if torch.cuda.is_available() else torch.device(device)
+    return dict(kind="evo2", name=name, tok=tok, model=_Wrap(evo), device=dev, base_ids=base_ids, n_params=n_params)
+
+
+causal_snv_llr = hyena_snv_llr          # same recipe for any causal single-nucleotide model (HyenaDNA, Evo 2)
+
+
+def scorer_for(bundle, frames=(0, 3), batch_size: int = 32):
+    """(function seq -> (L, 4) LLR matrix, cache tag) for any bundle made by load_nt / load_hyena / load_ntv3 / load_evo2."""
+    kind = bundle["kind"]
+    if kind == "nt":
+        return (lambda s: nt_snv_llr(bundle, s, frames=frames, batch_size=batch_size)), f"nt|frames={tuple(frames)}"
+    if kind == "ntv3":
+        return (lambda s: ntv3_snv_llr(bundle, s, batch_size=max(1, batch_size // 2))), "ntv3|masked-position|v1"
+    if kind in ("hyena", "evo2"):
+        return (lambda s: causal_snv_llr(bundle, s, batch_size=batch_size)), f"{kind}|v1"
+    raise ValueError(f"Unknown model kind {kind!r}")

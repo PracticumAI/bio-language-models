@@ -10,6 +10,7 @@ Run the notebooks in order; each goes with a deck in `presentations/` (the prote
 | `DNA_02_Tokenizers_and_Embeddings.ipynb` | `03_DNA_Language_Models.pptx` | Cuts the same DNA four ways, measures how edits change tokens, embeds with NT at several layers, compares with a 4-mer baseline. | CPU ok |
 | `DNA_03_Frozen_Embedding_Benchmark.ipynb` | `04_Using_DNA_Models.pptx` | NT, DNABERT-2 and HyenaDNA frozen embeddings + linear probe vs a k-mer baseline on two GenomicBenchmarks tasks, with CIs and paired differences. | GPU recommended |
 | `DNA_04_Frozen_vs_LoRA.ipynb` | `04_Using_DNA_Models.pptx` | Frozen probe vs trained head vs LoRA (hand-written, no `peft` needed) at several training sizes. | GPU, about 1 h (QUICK switch available) |
+| `DNA_05_Newer_DNA_Models.ipynb` | `05_Sequence_to_Function_Models.pptx` | DNA_01's exam repeated with newer models: Nucleotide Transformer v3 (100M, 650M) and optionally Evo 2 7B, with NT v1 as the anchor. Same data, baselines, ceiling and statistics, so results are comparable. | GPU; Evo 2 needs a large-memory CUDA GPU. Use `environment_newmodels.yml` |
 
 `dna_utils.py` holds the helpers (data lookup, scoring recipes, baselines, statistics). Keep it next to the notebooks.
 
@@ -26,9 +27,16 @@ Please cite: Kircher M, et al. Saturation mutagenesis of twenty disease-associat
 - `InstaDeepAI/nucleotide-transformer-500m-human-ref` and `...-500m-1000g`
 - `zhihan1996/DNABERT-2-117M` (needs `trust_remote_code`)
 - `LongSafari/hyenadna-medium-160k-seqlen-hf` (needs `trust_remote_code`; the notebook skips it if it cannot load)
+- DNA_05: `InstaDeepAI/NTv3_100M_pre` and `InstaDeepAI/NTv3_650M_pre` (need `trust_remote_code`; may be gated: accept the terms on the model page and log in; licence is non-commercial as last read, so check). The NTv3 model page notes that a revised release exists, so check the collection for current names.
+- DNA_05, optional: Evo 2 `evo2_7b` through the `evo2` package (not a Hugging Face id). The 7B models run in bfloat16 on a supported CUDA GPU; the 1B, 20B and 40B models need FP8 on Hopper GPUs. The notebook skips Evo 2 with a message if it cannot load.
+
+## Two environments
+`environment.yml` (old `transformers` pin, for DNABERT-2) runs DNA_01-04. `environment_newmodels.yml` (`transformers>=5.16`) runs DNA_05 and the ESM C protein notebook (`Pfam_05_ESMC`). `environment.yml` also installs `mamba-ssm` and `causal-conv1d` for Caduceus, but no lab uses Caduceus (deck 03 now says so); they can fail to build and could be dropped.
 
 ## Transformers version
 `environment.yml` currently pins `transformers==4.28.1`. The new code does not need that pin and was exercised on transformers 5.x with small random models. A newer version is needed for `peft`, newer NT checkpoints and Caduceus, but the custom (`trust_remote_code`) DNABERT-2 and HyenaDNA code was written for older versions and may break: test on the cluster after upgrading.
 
 ## Tested how
+DNA_05 and the new helpers in `dna_utils.py` (`load_ntv3`, `ntv3_snv_llr`, `load_evo2`, `scorer_for`) were run end to end only with tiny random stand-in models on a synthetic MPRA table (including the Evo 2 skip path); the scoring maths was checked against direct computation. The real NTv3 and Evo 2 checkpoints have **not** been run: check the NTv3 tokenizer behaviour (one token per base, padding to a multiple of 128) and the Evo 2 install on the first real run.
+
 Logic was tested with tiny random models, synthetic benchmark data (download and pre-staged paths) and, for DNA_01, the real MPRA table. Real Hugging Face downloads, GPU runs, the real GenomicBenchmarks download (its column names are auto-detected) and the DNABERT-2/HyenaDNA remote code have **not** been run yet, so please run DNA_01 first and report problems.
