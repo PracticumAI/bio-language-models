@@ -1,4 +1,4 @@
-name: BioAI
+name: bio-language-models
 channels:
   - conda-forge
   - pytorch
