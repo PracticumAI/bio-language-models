@@ -1,4 +1,4 @@
-name: biotm3
+name: bio-language-models
 channels:
   - conda-forge
   - pytorch
@@ -10,6 +10,8 @@ dependencies:
   # -----------------------
   - python=3.11
   - pip
+  - setuptools>=70.1
+  - wheel
 
   # -----------------------
   # Scientific Python
@@ -31,29 +33,39 @@ dependencies:
   - jupyterlab
   - ipywidgets
 
-  # -----------------------
-  # PyTorch (CPU by default)
-  # For GPU on clusters, install CUDA-specific build separately
-  # -----------------------
-  - pytorch
-  - torchvision
-  - torchaudio
 
   # -----------------------
   # Utilities
   # -----------------------
   - requests
+  - ninja
 
   - pip:
+        # -----------------------
+      # PyTorch (CPU by default)
+      # For GPU on clusters, install CUDA-specific build separately
+      # -----------------------
+      - torch
+      - torchvision
+      - torchaudio
       # Hugging Face ecosystem
-      - transformers>=4.40
+      # DNABERT-2 custom code was published against Transformers 4.28.x.
+      - transformers==4.28.1
+      - tokenizers==0.13.3
       - datasets
       - evaluate
       - accelerate
-      - huggingface_hub
+      - huggingface-hub
       - safetensors
-      - tokenizers
       - sentencepiece
+      - peft
+
+
+      # State-space architecture notebook dependencies (Caduceus)
+      # These provide the `mamba_ssm` runtime used by Caduceus remote code.
+      # On some systems, wheels may be unavailable and pip may try local builds.
+      - mamba-ssm
+      - causal-conv1d
 
       # Bio sequence tools
       - biopython

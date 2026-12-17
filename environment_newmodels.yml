@@ -1,0 +1,39 @@
+# Environment for the "newer models" notebooks:
+#   01_Pfam_Classification/Pfam_05_ESMC.ipynb   (ESM C needs transformers >= 5.16)
+#   03_DNA_Models/DNA_05_Newer_DNA_Models.ipynb  (NTv3 custom code; optional Evo 2)
+#
+# Why a second environment? The main environment.yml pins transformers==4.28.1 for DNABERT-2's custom code.
+# That pin is too old for ESM C and probably for NTv3. Use environment.yml for Pfam_01-04, ZS_01-02 and DNA_01-04 and DNA_06,
+# and this file for the notebooks above. (Not yet tested on the cluster.)
+name: bio-language-models-newmodels
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - pip
+  - numpy
+  - pandas
+  - scipy
+  - scikit-learn
+  - matplotlib
+  - seaborn
+  - tqdm
+  - packaging
+  - requests
+  - ipykernel
+  - notebook
+  - jupyterlab
+  - ipywidgets
+  - pip:
+      # For GPU on clusters, install the CUDA build of torch that matches the cluster's drivers instead.
+      - torch
+      - "transformers>=5.16"
+      - tokenizers
+      - huggingface-hub
+      - safetensors
+      - accelerate
+      - biopython
+      # Optional: Evo 2 (7B runs in bfloat16 on a supported CUDA GPU; Linux only).
+      # Install by hand after torch, following https://github.com/ArcInstitute/evo2 ("light install" for 7B):
+      #   pip install flash-attn==2.8.0.post2 --no-build-isolation
+      #   pip install evo2
