@@ -2,7 +2,7 @@
 
 Hands-on workshop material on **biological sequence language models**: protein models (ESM-2, ProtBERT, ProtT5, ESM C) and DNA models (Nucleotide Transformer, DNABERT-2, HyenaDNA, AgroNT, NTv3, Evo 2), taught with examples from **crop and livestock genomics**.
 
-The course is slide decks plus Jupyter notebooks, run on a Slurm cluster (GPU recommended) or in a workshop setting. A recurring cast keeps the notebooks readable: Dr. Rivera is a computational biologist at an agricultural genomics institute, and Dr. Brandt is a plant and animal breeder who asks the sceptical questions. The notebooks teach how to test whether a model actually helps, with baselines, ceilings and confidence intervals, rather than how to get a headline number.
+The course is slide decks plus Jupyter notebooks, run on a Slurm cluster (GPU recommended) or in a workshop setting. A recurring cast keeps the notebooks readable: Dr. Rivera is a computational biologist at an agricultural genomics institute, and Dr. Brandt is a plant and animal breeder who asks the skeptical questions. The notebooks teach how to test whether a model actually helps, with baselines, ceilings and confidence intervals, rather than how to get a headline number.
 
 ## Repository layout
 
@@ -26,7 +26,7 @@ Keep each `*_utils.py` next to the notebooks that import it, and run notebooks w
 | `02_From_Variants_to_Traits.pptx` | `DNA_01` | Zero-shot scoring of regulatory variants, against baselines and the experimental ceiling |
 | `03_DNA_Language_Models.pptx` | `DNA_02` | Tokenizers, the DNA model zoo (including plant-trained models) |
 | `04_Using_DNA_Models.pptx` | `DNA_03`, `DNA_04`, `DNA_06` | Frozen embeddings vs fine-tuning, fair comparisons, crop promoters |
-| `05_Sequence_to_Function_Models.pptx` | `Pfam_05`, `DNA_05` | Newer models (ESM C, NTv3, Evo 2) and sequence-to-function models (Enformer, Borzoi, AlphaGenome), their limits and licences |
+| `05_Sequence_to_Function_Models.pptx` | `Pfam_05`, `DNA_05` | Newer models (ESM C, NTv3, Evo 2) and sequence-to-function models (Enformer, Borzoi, AlphaGenome), their limits and licenses |
 
 The zero-shot protein labs (`ZS_01`, `ZS_02`) follow the Pfam lab and have no dedicated deck.
 
@@ -55,7 +55,7 @@ Run `ZS_01` first: its model scores are cached in `zs_results/` and reused by `Z
 
 ### DNA labs (`03_DNA_Models/`)
 
-Run in order; each goes with a deck.
+Run in order; each has a matching deck.
 
 | Notebook | Deck | What it does | Needs |
 |---|---|---|---|
@@ -92,7 +92,7 @@ Please cite:
 - Kircher M, et al. Saturation mutagenesis of twenty disease-associated regulatory elements at single base-pair resolution. Nature Communications 10:3583 (2019). doi:10.1038/s41467-019-11526-w (raw data: GEO GSE126550).
 - Grešová K, et al. Genomic Benchmarks. BMC Genomic Data 24:25 (2023). doi:10.1186/s12863-023-01123-8.
 - Mendoza-Revilla J, et al. A foundational large language model for edible plant genomes (AgroNT and the Plant Genomic Benchmark). Communications Biology 7:835 (2024). doi:10.1038/s42003-024-06465-2.
-- Jores T, et al. Synthetic promoter designs enabled by a comprehensive analysis of plant core promoters. Nature Plants 7:842-855 (2021). doi:10.1038/s41477-021-00932-y.
+- Jores T, et al. Synthetic promoter designs enabled by a comprehensive analysis of plant core promoters. Nature Plants 7:842–855 (2021). doi:10.1038/s41477-021-00932-y.
 
 ## Models
 
@@ -103,15 +103,15 @@ Downloaded from Hugging Face on first use; set `HF_HOME` to a shared folder to u
 - `zhihan1996/DNABERT-2-117M` (needs `trust_remote_code`).
 - `LongSafari/hyenadna-medium-160k-seqlen-hf` (needs `trust_remote_code`; the notebook skips it if it cannot load).
 - DNA_06: `InstaDeepAI/agro-nucleotide-transformer-1b` (AgroNT, plants) and `InstaDeepAI/nucleotide-transformer-v2-500m-multi-species` (needs `trust_remote_code`). Both CC BY-NC-SA 4.0: non-commercial use only.
-- DNA_05: `InstaDeepAI/NTv3_100M_pre` and `InstaDeepAI/NTv3_650M_pre` (need `trust_remote_code`; may be gated: accept the terms on the model page and log in; the licence was non-commercial as last read, so check). The NTv3 model page notes that a revised release exists, so check the collection for current names.
+- DNA_05: `InstaDeepAI/NTv3_100M_pre` and `InstaDeepAI/NTv3_650M_pre` (need `trust_remote_code`; may be gated: accept the terms on the model page and log in; the license was non-commercial as last read, so check). The NTv3 model page notes that a revised release exists, so check the collection for current names.
 - DNA_05, optional: Evo 2 `evo2_7b` through the `evo2` package (not a Hugging Face id). The 7B models run in bfloat16 on a supported CUDA GPU; the 1B, 20B and 40B models need FP8 on Hopper GPUs. The notebook skips Evo 2 with a message if it cannot load.
 
-Licences differ between models and datasets; deck 05 has a licence table. Check each before any use beyond teaching.
+Licenses differ between models and datasets; deck 05 has a license table. Check each before any use beyond teaching.
 
 ## Testing status (read before teaching)
 
-- DNA_05, DNA_06 and the new helpers in `dna_utils.py` (`load_ntv3`, `ntv3_snv_llr`, `load_evo2`, `scorer_for`, and the plant-benchmark helpers) were run end to end only with tiny random stand-in models on synthetic data (including the Evo 2 skip path and the DNA_06 transfer step). The scoring maths was checked against direct computation. Numbers from those runs are meaningless.
+- DNA_05, DNA_06 and the new helpers in `dna_utils.py` (`load_ntv3`, `ntv3_snv_llr`, `load_evo2`, `scorer_for`, and the plant-benchmark helpers) were run end to end only with tiny random stand-in models on synthetic data (including the Evo 2 skip path and the DNA_06 transfer step). The scoring math was checked against direct computation. Numbers from those runs are meaningless.
 - DNA_01 was also run on the real MPRA table.
 - **Not yet run:** real Hugging Face downloads, GPU runs, the real GenomicBenchmarks and Plant Genomic Benchmark downloads (column names are auto-detected, not verified), real AgroNT, NT v2, NTv3, ESM C and Evo 2 checkpoints, and the DNABERT-2 and HyenaDNA remote code. Please run `DNA_01` first and report problems. On the first real run, check the NTv3 tokenizer (one token per base, padding to a multiple of 128), the ESM C ids and the Evo 2 install.
-- Decks contain claims from memory and published summaries (for example Enformer input length, approximate genome sizes, the PlantCAD2 training data, licence terms). Verify against the original sources before presenting.
+- Decks contain claims from memory and published summaries (for example Enformer input length, approximate genome sizes, the PlantCAD2 training data, license terms). Verify against the original sources before presenting.
 - AI-assisted content (text, code and slides) should be checked against authoritative sources before it is used for teaching or any decision.
