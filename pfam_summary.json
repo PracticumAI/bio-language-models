@@ -1,0 +1,54 @@
+[
+  {
+    "schema_version": 2,
+    "run_id": "b25e9790-9151-42e9-aee5-de8b12d22e24",
+    "timestamp_utc": "2026-12-18T15:40:25.276114+00:00",
+    "dataset_id": "f43985319702",
+    "split_mode": "cluster",
+    "model": {
+      "name": "StandardScaler + LogisticRegression(C=1.0)",
+      "family": "k-mer + LogReg (baseline)",
+      "embedding_dim": 420,
+      "n_params_millions": 0.0362
+    },
+    "dataset": {
+      "task": "Pfam protein-family classification",
+      "train_samples": 6503,
+      "val_samples": 1625,
+      "test_samples": 1655,
+      "num_classes": 86
+    },
+    "training": {
+      "seed": 42,
+      "C": 1.0,
+      "features": "20 AA + 400 dipeptide frequencies"
+    },
+    "metrics": {
+      "validation": {
+        "accuracy": 0.884308,
+        "macro_f1": 0.858908
+      },
+      "test": {
+        "accuracy": 0.875529,
+        "macro_f1": 0.849346,
+        "ci95": {
+          "accuracy": [
+            0.859804,
+            0.89065
+          ],
+          "macro_f1": [
+            0.823777,
+            0.863692
+          ]
+        }
+      }
+    },
+    "environment": {
+      "python": "3.14.7",
+      "torch": "2.16.0",
+      "transformers": "5.27.1",
+      "scikit-learn": "1.10.0",
+      "gpu_name": null
+    }
+  }
+]
