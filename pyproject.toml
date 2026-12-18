@@ -38,6 +38,8 @@ newmodels = [
     "huggingface-hub",
     "safetensors",
     "accelerate",
+    "sentencepiece",
+    "protobuf",
     "biopython",
 ]
 
