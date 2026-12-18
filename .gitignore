@@ -208,5 +208,5 @@ __marimo__/
 
 
 # Downloaded data
-01_Pfam_Classification/data/*.tsv
-01_Pfam_Classification/pfam_data_prep
+/01_Pfam_Classification/data/**/*.tsv
+/01_Pfam_Classification/pfam_data_prep/
