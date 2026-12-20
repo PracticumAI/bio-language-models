@@ -41,6 +41,7 @@ newmodels = [
     "sentencepiece",
     "protobuf",
     "biopython",
+    "evo2"
 ]
 
 # The repository holds notebooks, not an importable package.
