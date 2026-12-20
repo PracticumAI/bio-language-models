@@ -103,7 +103,7 @@ Downloaded from Hugging Face on first use; set `HF_HOME` to a shared folder to u
 - `zhihan1996/DNABERT-2-117M` (needs `trust_remote_code`).
 - `LongSafari/hyenadna-medium-160k-seqlen-hf` (needs `trust_remote_code`; the notebook skips it if it cannot load).
 - DNA_06: `InstaDeepAI/agro-nucleotide-transformer-1b` (AgroNT, plants) and `InstaDeepAI/nucleotide-transformer-v2-500m-multi-species` (needs `trust_remote_code`). Both CC BY-NC-SA 4.0: non-commercial use only.
-- DNA_05: `InstaDeepAI/NTv3_100M_pre` and `InstaDeepAI/NTv3_650M_pre` (need `trust_remote_code`; may be gated: accept the terms on the model page and log in; the license was non-commercial as last read, so check). The NTv3 model page notes that a revised release exists, so check the collection for current names.
+- DNA_05: `InstaDeepAI/NTv3_pretrained` (revised NTv3 release; needs `trust_remote_code`). The revised models are gated, with one access request covering all of them: accept the terms on the model page and put `HF_TOKEN=...` in a `.env` file at the repo root (git-ignored); the notebooks read it in their cache cell. The weights are under the InstaDeep Open Model Licence, non-commercial use only, so check it. The 2025 checkpoints (`NTv3_100M_pre`, `NTv3_650M_pre`) are marked legacy.
 - DNA_05, optional: Evo 2 `evo2_7b` through the `evo2` package (not a Hugging Face id). The 7B models run in bfloat16 on a supported CUDA GPU; the 1B, 20B and 40B models need FP8 on Hopper GPUs. The notebook skips Evo 2 with a message if it cannot load.
 
 Licenses differ between models and datasets; deck 05 has a license table. Check each before any use beyond teaching.

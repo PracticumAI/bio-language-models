@@ -499,6 +499,37 @@ def nt_token_view(bundle, seq: str, idx: int, frame: int = 0, top_k: int = 5) ->
 
 # ---- HyenaDNA (causal LM over single nucleotides)
 # ------------------------------------------------------
+import contextlib
+
+
+@contextlib.contextmanager
+def _torch_jit_compat():
+    """HyenaDNA's downloaded code decorates a helper with `@torch.jit.script` at import
+    time. Recent PyTorch releases no longer provide `torch.jit.script`, so importing the
+    model fails with "module 'torch.jit' has no attribute 'script'". That decorator
+    is only a speed-up, so while the model code is imported we substitute one that
+    returns the function unchanged. If `torch.jit.script` exists, nothing is touched.
+    The original state is restored afterwards, so other libraries are unaffected."""
+    import torch
+
+    jit = getattr(torch, "jit", None)
+    if jit is None or hasattr(jit, "script"):
+        yield
+        return
+
+    def _passthrough(obj=None, *args, **kwargs):
+        return obj if obj is not None else (lambda f: f)
+
+    jit.script = _passthrough
+    try:
+        yield
+    finally:
+        try:
+            del jit.script
+        except AttributeError:
+            pass
+
+
 def load_hyena(name: str, device):
     """Load a HyenaDNA causal language model (needs trust_remote_code: the
     architecture's code is downloaded with
@@ -507,10 +538,11 @@ def load_hyena(name: str, device):
     """
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
-    tok = AutoTokenizer.from_pretrained(name, trust_remote_code=True)
-    model = _freeze(
-        AutoModelForCausalLM.from_pretrained(name, trust_remote_code=True), device
-    )
+    with _torch_jit_compat():
+        tok = AutoTokenizer.from_pretrained(name, trust_remote_code=True)
+        model = _freeze(
+            AutoModelForCausalLM.from_pretrained(name, trust_remote_code=True), device
+        )
     ids = tok("ACGT", add_special_tokens=False)["input_ids"]
     if len(ids) != 4:
         raise ValueError(
@@ -934,8 +966,11 @@ def load_encoder(kind: str, name: str, device):
             supports_layers=True,
         )
     remote = kind in ("dnabert2", "hyena")
-    tok = AutoTokenizer.from_pretrained(name, trust_remote_code=remote)
-    model = _freeze(AutoModel.from_pretrained(name, trust_remote_code=remote), device)
+    with _torch_jit_compat():
+        tok = AutoTokenizer.from_pretrained(name, trust_remote_code=remote)
+        model = _freeze(
+            AutoModel.from_pretrained(name, trust_remote_code=remote), device
+        )
     return dict(
         kind=kind,
         name=name,
