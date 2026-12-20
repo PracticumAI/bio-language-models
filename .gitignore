@@ -213,3 +213,5 @@ __marimo__/
 /01_Pfam_Classification/pfam_data_prep/
 pfam_summary.json
 pfam_results/
+dna_results/
+data/
