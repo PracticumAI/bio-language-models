@@ -1463,23 +1463,22 @@ def ntv3_snv_llr(bundle, seq: str, batch_size: int = 16, progress=None) -> np.nd
 
     tok, model, device = bundle["tok"], bundle["model"], bundle["device"]
     L = len(seq)
-    enc = tok(
-        seq,
-        add_special_tokens=False,
-        padding=True,
-        pad_to_multiple_of=128,
-        return_tensors="pt",
-    )
-    ids = enc["input_ids"][0].cpu().numpy().astype(np.int64)
-    att = (
-        enc["attention_mask"][0].cpu().numpy()
-        if "attention_mask" in enc
-        else np.ones_like(ids)
-    )
-    if int(att.sum()) != L:
+    # Tokenize WITHOUT padding and pad here. Tokenizer releases differ in whether (and how)
+    # they pad and mask, so we do not depend on that: the token count is checked directly,
+    # and the padding mask is built by us (1 = a real base, 0 = padding).
+    enc = tok(seq, add_special_tokens=False)
+    real = np.asarray(enc["input_ids"], dtype=np.int64).reshape(-1)
+    if len(real) != L:
         raise ValueError(
-            "Tokenizer did not give one token per base (check the sequence for odd characters)."
+            f"Tokenizer did not give one token per base: {L} bases -> {len(real)} tokens "
+            f"(first tokens: {tok.convert_ids_to_tokens(real[:8].tolist())})."
         )
+    pad_id = tok.pad_token_id
+    if pad_id is None:
+        raise ValueError("The NTv3 tokenizer has no pad token, so inputs cannot be padded.")
+    n_pad = (-L) % 128  # the model needs a length that is a multiple of 128
+    ids = np.concatenate([real, np.full(n_pad, int(pad_id), dtype=np.int64)])
+    att = np.concatenate([np.ones(L, dtype=np.int64), np.zeros(n_pad, dtype=np.int64)])
     base_ids = np.array(bundle["base_ids"])
     out = np.full((L, 4), np.nan)
     todo = [p for p in range(L) if seq[p] in BASE_INDEX]
