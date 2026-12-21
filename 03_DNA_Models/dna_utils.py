@@ -1194,9 +1194,12 @@ def fit_probe(Xtr, ytr, Xval, yval, Cs=(0.01, 0.1, 1.0, 10.0), seed: int = 0):
 
     best, best_auc = None, -1.0
     for C in Cs:
-        m = make_pipeline(
-            StandardScaler(), LogisticRegression(C=C, max_iter=2000, random_state=seed)
-        )
+        # scikit-learn 1.10 renamed C to alpha (alpha = 1 / C); older versions only know C.
+        if "alpha" in LogisticRegression().get_params():
+            lr = LogisticRegression(alpha=1.0 / C, max_iter=2000, random_state=seed)
+        else:
+            lr = LogisticRegression(C=C, max_iter=2000, random_state=seed)
+        m = make_pipeline(StandardScaler(), lr)
         m.fit(Xtr, ytr)
         auc = roc_auc_score(yval, m.predict_proba(Xval)[:, 1])
         if auc > best_auc:
