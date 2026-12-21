@@ -1,9 +1,10 @@
+# LEGACY two-environment setup. Superseded by pyproject.toml (one uv environment, Python 3.12); not kept up to date.
 # Environment for the "newer models" notebooks:
 #   01_Pfam_Classification/Pfam_05_ESMC.ipynb   (ESM C needs transformers >= 5.16)
-#   03_DNA_Models/DNA_05_Newer_DNA_Models.ipynb  (NTv3 custom code; optional Evo 2)
+#   (DNA_05 was retired; see _to_delete/dna_notebooks/)
 #
 # Why a second environment? The main environment.yml pins transformers==4.28.1 for DNABERT-2's custom code.
-# That pin is too old for ESM C and probably for NTv3. Use environment.yml for Pfam_01-04, ZS_01-02 and DNA_01-04 and DNA_06,
+# That pin is too old for ESM C and probably for NTv3. Use environment.yml for Pfam_01-04, ZS_01-02 and DNA_01-04,
 # and this file for the notebooks above. (Not yet tested on the cluster.)
 name: bio-language-models-newmodels
 channels:

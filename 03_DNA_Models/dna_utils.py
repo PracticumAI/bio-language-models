@@ -11,7 +11,7 @@ What lives here (so the notebooks can stay focused on the story):
   * zero-shot scoring of single-nucleotide variants with
         - Nucleotide Transformer (masked language model over non-overlapping 6-mers)
         - HyenaDNA (causal language model over single nucleotides)
-        - NTv3 (masked language model over single nucleotides; added for DNA_05)
+        - NTv3 (masked language model over single nucleotides; kept from the retired DNA_05 notebook)
         - Evo 2 (causal language model over single nucleotides; optional, needs the
           `evo2` package and a CUDA GPU)
   * labeled DNA classification tasks (GenomicBenchmarks): pre-staged lookup, then
@@ -19,7 +19,7 @@ What lives here (so the notebooks can stay focused on the story):
   * plant regulatory-sequence tasks (Plant Genomic Benchmark: promoter / terminator
     strength, polyadenylation, ...):
     pre-staged lookup, then download; ridge-regression probes and regression statistics
-    (added for DNA_06)
+    (added for DNA_04)
   * frozen embeddings from Nucleotide Transformer, DNABERT-2 and HyenaDNA; linear probes
     with confidence intervals
   * a small, dependency-free LoRA implementation and training loop (for the
@@ -1542,7 +1542,7 @@ def kmer_probe_scores(
 # ======================================================================================
 # 9. Newer models: Nucleotide Transformer v3 (masked, single-nucleotide) and Evo 2
 # (causal, single-nucleotide)
-# Used by DNA_05. NOT exercised against the real checkpoints when this was written (no
+# Used by the retired DNA_05 notebook (now in _to_delete/dna_notebooks). NOT exercised against the real checkpoints when this was written (no
 # Hugging Face access on
 # the authoring machine): the logic is tested with tiny random stand-in models, see the
 # notes in README.md.
@@ -1741,7 +1741,7 @@ def scorer_for(bundle, frames=(0, 3), batch_size: int = 32):
 
 
 # ======================================================================================
-# 10. Plant regulatory sequences (Plant Genomic Benchmark; used by DNA_06)
+# 10. Plant regulatory sequences (Plant Genomic Benchmark; used by DNA_04)
 # NOT exercised against the real hub download when this was written (no Hugging Face
 # access on the authoring
 # machine). The column names of the hub files were not available either, so the loader

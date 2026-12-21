@@ -18,7 +18,7 @@ requires-python = ">=3.11,<3.13"
 # datasets<4 (needed by the Plant Genomic Benchmark loader) uses a dill that breaks on
 # Python 3.14 ("Pickler._batch_setitems() takes 2 positional arguments").
 # Use:  uv sync --extra newmodels --python 3.12
-# Packages for the "newer models" notebooks (Pfam_05_ESMC, DNA_05_Newer_DNA_Models).
+# Packages for all notebooks (Pfam_01 to Pfam_05, ZS_01 to ZS_02, DNA_01 to DNA_04).
 # Mirrors environment_newmodels.yml, which remains the way to build that environment;
 # use `pip install .[newmodels]` only if you are not using conda.
 [project.optional-dependencies]
