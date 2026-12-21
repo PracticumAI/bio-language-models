@@ -1344,6 +1344,8 @@ def count_trainable(model) -> tuple:
 
 
 def _make_classifier_class():
+    import contextlib
+    import torch
     import torch.nn as nn
 
     class _SeqClassifier(nn.Module):
@@ -1353,25 +1355,29 @@ def _make_classifier_class():
             super().__init__()
             self.encoder = encoder
             self.head = nn.Linear(hidden, n_classes)
-            # True when no encoder weight learns: then the encoder runs without
-            # building a graph, so no activations are stored for backpropagation.
+            # True when no encoder weight learns: the encoder then runs without building
+            # a graph, so no activations are stored for backpropagation.
             self.encoder_frozen = False
+            # torch.bfloat16 to run the encoder in mixed precision (None = full precision)
+            self.amp_dtype = None
 
-        def forward(self, input_ids, attention_mask, keep=None):
-            import torch
-
-            if self.encoder_frozen:
-                with torch.no_grad():
-                    h = self.encoder(
-                        input_ids=input_ids, attention_mask=attention_mask
-                    ).last_hidden_state
-            else:
+        def features(self, input_ids, attention_mask, keep=None):
+            amp = (
+                torch.autocast("cuda", dtype=self.amp_dtype)
+                if self.amp_dtype is not None
+                else contextlib.nullcontext()
+            )
+            grad = torch.no_grad() if self.encoder_frozen else contextlib.nullcontext()
+            with grad, amp:
                 h = self.encoder(
                     input_ids=input_ids, attention_mask=attention_mask
                 ).last_hidden_state
+            h = h.float()  # pooling and the head always run in full precision
             w = (attention_mask if keep is None else keep).unsqueeze(-1).to(h.dtype)
-            pooled = (h * w).sum(1) / w.sum(1).clamp(min=1.0)
-            return self.head(pooled)
+            return (h * w).sum(1) / w.sum(1).clamp(min=1.0)
+
+        def forward(self, input_ids, attention_mask, keep=None):
+            return self.head(self.features(input_ids, attention_mask, keep))
 
     return _SeqClassifier
 
@@ -1392,6 +1398,8 @@ def finetune_classifier(
     patience: int = 2,
     log=print,
     grad_checkpoint: bool = True,
+    amp: bool = True,
+    feature_cache=None,
 ):
     """
     Fine-tune a copy of the encoder in `bundle` on (seq,label) rows.  mode='lora': only
@@ -1401,10 +1409,19 @@ def finetune_classifier(
     Early stopping on validation AUC. Returns dict(test_prob=..., val_auc=...,
     trainable=..., total=..., epochs_run=...).
 
-    Memory: the frozen encoder (mode='head') runs without storing activations; with
-    mode='lora', `grad_checkpoint=True` recomputes each layer's activations during the
-    backward pass instead of storing all of them (about 30% slower, several times less
-    GPU memory). Lower `batch_size` if a GPU is still too small.
+    Speed and memory:
+      * mode='head': the encoder is frozen, so every sequence's pooled embedding is
+        computed ONCE (no gradients) and the head trains on those vectors: the same
+        optimizer, batches and epochs as before, without re-running the 500M-parameter
+        encoder every epoch. Pass one `feature_cache` dict to several calls to share the
+        vectors between them (it maps sequence -> embedding).
+      * amp=True: on a GPU with bfloat16, the encoder runs in mixed precision (the
+        pooling, head and loss stay in float32), and float32 matrix multiplications may
+        use TensorFloat-32. Several times faster than full precision; the AUCs change
+        only in the third decimal.
+      * grad_checkpoint=True (LoRA): recompute each layer's activations during the
+        backward pass instead of storing all of them (about 25% slower, much less GPU
+        memory). Set False if the GPU has memory to spare.
     """
     import copy
     import gc
@@ -1418,99 +1435,143 @@ def finetune_classifier(
         )
     device = bundle["device"]
     on_gpu = getattr(device, "type", str(device)) == "cuda"
+    amp_dtype, prev_precision = None, None
     if on_gpu:
         # free whatever an earlier arm or cell left behind, and measure this run's peak
         gc.collect()
         torch.cuda.empty_cache()
         torch.cuda.reset_peak_memory_stats()
+        prev_precision = torch.get_float32_matmul_precision()
+        if amp:
+            torch.set_float32_matmul_precision("high")
+            if torch.cuda.is_bf16_supported():
+                amp_dtype = torch.bfloat16
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
-    enc = copy.deepcopy(bundle["model"]).to(device)
-    for p in enc.parameters():
-        p.requires_grad_(False)
-    if mode == "lora":
-        add_lora(enc, r=r, alpha=alpha)
-        enc.to(device)
-    hidden = int(enc.config.hidden_size)
-    model = _make_classifier_class()(enc, hidden).to(device)
-    model.encoder_frozen = mode != "lora"
-    if mode == "lora" and grad_checkpoint:
-        try:
-            enc.gradient_checkpointing_enable(
-                gradient_checkpointing_kwargs={"use_reentrant": False}
-            )
-        except Exception:  # noqa: BLE001 - an encoder without support just uses more memory
-            pass
-    params = [p for p in model.parameters() if p.requires_grad]
-    trainable, total = count_trainable(model)
-    opt = torch.optim.AdamW(params, lr=lr, weight_decay=0.01)
-    train_names = {n for n, p in model.named_parameters() if p.requires_grad}
-    tok = bundle["tok"]
-    special = set(getattr(tok, "all_special_ids", []) or [])
+    try:
+        if mode == "lora":
+            enc = copy.deepcopy(bundle["model"]).to(device)
+            for p in enc.parameters():
+                p.requires_grad_(False)
+            add_lora(enc, r=r, alpha=alpha)
+            enc.to(device)
+        else:
+            enc = bundle["model"]  # frozen, evaluated and never modified: no copy needed
+        hidden = int(enc.config.hidden_size)
+        model = _make_classifier_class()(enc, hidden).to(device)
+        model.encoder_frozen = mode != "lora"
+        model.amp_dtype = amp_dtype
+        if mode == "lora" and grad_checkpoint:
+            try:
+                enc.gradient_checkpointing_enable(
+                    gradient_checkpointing_kwargs={"use_reentrant": False}
+                )
+            except Exception:  # noqa: BLE001 - an encoder without support just uses more memory
+                pass
+        params = [p for p in model.parameters() if p.requires_grad]
+        trainable, total = count_trainable(model)
+        opt = torch.optim.AdamW(params, lr=lr, weight_decay=0.01)
+        train_names = {n for n, p in model.named_parameters() if p.requires_grad}
+        tok = bundle["tok"]
+        special = set(getattr(tok, "all_special_ids", []) or [])
+        cache = feature_cache if feature_cache is not None else {}
 
-    def batches(df, shuffle):
-        idx = rng.permutation(len(df)) if shuffle else np.arange(len(df))
-        for s in range(0, len(df), batch_size):
-            part = df.iloc[idx[s : s + batch_size]]
-            enc_ = _tokenize_batch(bundle, part["seq"].tolist(), max_tokens)
+        def tokenize(seqs):
+            enc_ = _tokenize_batch(bundle, seqs, max_tokens)
             ids, att = enc_["input_ids"].to(device), enc_["attention_mask"].to(device)
             keep = att.clone()
             for sid in special:
                 keep = keep * (ids != sid)
-            yield ids, att, keep, torch.tensor(part["label"].to_numpy()).to(device)
+            return ids, att, keep
 
-    def predict(net, df):
-        net.eval()
-        out = []
-        with torch.no_grad():
-            for ids, att, keep, _ in batches(df, False):
-                out.append(
-                    torch.softmax(net(ids, att, keep).float(), -1)[:, 1].cpu().numpy()
-                )
-        return np.concatenate(out)
+        def feats(df):
+            """Pooled embeddings of df's sequences from the frozen encoder (cached)."""
+            seqs = df["seq"].tolist()
+            todo = list(dict.fromkeys(s for s in seqs if s not in cache))
+            step = max(32, 2 * batch_size)
+            for s in range(0, len(todo), step):
+                part = todo[s : s + step]
+                with torch.no_grad():
+                    f = model.features(*tokenize(part)).cpu().numpy()
+                for q, v in zip(part, f):
+                    cache[q] = v
+            return torch.from_numpy(np.stack([cache[q] for q in seqs])).to(device)
 
-    best_auc, best_state, bad, ran = -1.0, None, 0, 0
-    for ep in range(epochs):
-        model.train()
-        losses = []
-        for ids, att, keep, y in batches(train_df, True):
-            loss = nn.functional.cross_entropy(model(ids, att, keep).float(), y)
-            opt.zero_grad()
-            loss.backward()
-            opt.step()
-            losses.append(loss.item())
-        ran += 1
-        vauc = roc_auc_score(val_df["label"], predict(model, val_df))
-        log(
-            f"   epoch {ep + 1}/{epochs}: train loss {np.mean(losses):.3f} | validation AUC {vauc:.3f}"
+        def batches(df, shuffle):
+            idx = rng.permutation(len(df)) if shuffle else np.arange(len(df))
+            y_all = torch.tensor(df["label"].to_numpy()).to(device)
+            if mode == "head":
+                F = feats(df)
+                for s in range(0, len(df), batch_size):
+                    sel = torch.as_tensor(idx[s : s + batch_size], device=device)
+                    yield (F[sel],), y_all[sel]
+            else:
+                for s in range(0, len(df), batch_size):
+                    part = df.iloc[idx[s : s + batch_size]]
+                    yield tokenize(part["seq"].tolist()), torch.tensor(
+                        part["label"].to_numpy()
+                    ).to(device)
+
+        def logits_of(inp):
+            return model.head(inp[0]) if mode == "head" else model(*inp)
+
+        def predict(df):
+            if mode == "lora":
+                model.eval()
+            out = []
+            with torch.no_grad():
+                for inp, _ in batches(df, False):
+                    out.append(
+                        torch.softmax(logits_of(inp).float(), -1)[:, 1].cpu().numpy()
+                    )
+            return np.concatenate(out)
+
+        best_auc, best_state, bad, ran = -1.0, None, 0, 0
+        for ep in range(epochs):
+            if mode == "lora":
+                model.train()
+            losses = []
+            for inp, y in batches(train_df, True):
+                loss = nn.functional.cross_entropy(logits_of(inp).float(), y)
+                opt.zero_grad()
+                loss.backward()
+                opt.step()
+                losses.append(loss.item())
+            ran += 1
+            vauc = roc_auc_score(val_df["label"], predict(val_df))
+            log(
+                f"   epoch {ep + 1}/{epochs}: train loss {np.mean(losses):.3f} | validation AUC {vauc:.3f}"
+            )
+            if vauc > best_auc:
+                best_auc, bad = vauc, 0
+                best_state = {
+                    k: v.detach().clone()
+                    for k, v in model.state_dict().items()
+                    if k in train_names
+                }
+            else:
+                bad += 1
+                if bad >= patience:
+                    break
+        if best_state is not None:
+            model.load_state_dict(best_state, strict=False)
+        res = dict(
+            test_prob=predict(test_df),
+            val_auc=float(best_auc),
+            trainable=trainable,
+            total=total,
+            epochs_run=ran,
         )
-        if vauc > best_auc:
-            best_auc, bad = vauc, 0
-            best_state = {
-                k: v.detach().clone()
-                for k, v in model.state_dict().items()
-                if k in train_names
-            }
-        else:
-            bad += 1
-            if bad >= patience:
-                break
-    if best_state is not None:
-        model.load_state_dict(best_state, strict=False)
-    res = dict(
-        test_prob=predict(model, test_df),
-        val_auc=float(best_auc),
-        trainable=trainable,
-        total=total,
-        epochs_run=ran,
-    )
-    del model, enc, opt, params, best_state
-    if on_gpu:
-        res["peak_gpu_gb"] = torch.cuda.max_memory_allocated() / 2**30
-        log(f"   peak GPU memory {res['peak_gpu_gb']:.1f} GB")
-        gc.collect()
-        torch.cuda.empty_cache()
-    return res
+        del model, enc, opt, params, best_state
+        if on_gpu:
+            res["peak_gpu_gb"] = torch.cuda.max_memory_allocated() / 2**30
+            log(f"   peak GPU memory {res['peak_gpu_gb']:.1f} GB")
+            gc.collect()
+            torch.cuda.empty_cache()
+        return res
+    finally:
+        if prev_precision is not None:
+            torch.set_float32_matmul_precision(prev_precision)
 
 
 def embed_cached(
