@@ -981,9 +981,29 @@ def load_encoder(kind: str, name: str, device):
             try:
                 with _tf_compat():
                     tok = AutoTokenizer.from_pretrained(name, trust_remote_code=remote)
+                    kw = {}
+                    if remote:
+                        # transformers 5 no longer gives every config the old BERT-style
+                        # defaults that NT v2's remote code reads (config.is_decoder, ...).
+                        from transformers import AutoConfig
+
+                        cfg = AutoConfig.from_pretrained(name, trust_remote_code=True)
+                        for attr, default in (
+                            ("is_decoder", False),
+                            ("add_cross_attention", False),
+                            ("is_encoder_decoder", False),
+                            ("use_cache", False),
+                            ("output_attentions", False),
+                            ("output_hidden_states", False),
+                            ("use_return_dict", True),
+                            ("chunk_size_feed_forward", 0),
+                        ):
+                            if not hasattr(cfg, attr):
+                                setattr(cfg, attr, default)
+                        kw["config"] = cfg
                     model = _freeze(
                         AutoModelForMaskedLM.from_pretrained(
-                            name, trust_remote_code=remote
+                            name, trust_remote_code=remote, **kw
                         ),
                         device,
                     )
