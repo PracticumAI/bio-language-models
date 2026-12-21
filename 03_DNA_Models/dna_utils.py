@@ -981,6 +981,47 @@ def _tf_compat():
             del PreTrainedModel.all_tied_weights_keys
 
 
+def _patch_legacy_pretrained(model):
+    """
+    transformers 5 removed a few PreTrainedModel helper methods that remote-code models
+    written for transformers 4 call inside forward() (NT v2 uses get_extended_attention_mask
+    and get_head_mask). Put encoder-only versions back on the loaded model's classes.
+    """
+    import torch
+    from transformers import PreTrainedModel
+
+    def get_extended_attention_mask(self, attention_mask, input_shape=None, device=None, dtype=None):
+        if dtype is None:
+            dtype = self.dtype
+        if attention_mask.dim() == 3:
+            ext = attention_mask[:, None, :, :]
+        elif attention_mask.dim() == 2:
+            ext = attention_mask[:, None, None, :]
+        else:
+            raise ValueError(f"Bad attention_mask shape {tuple(attention_mask.shape)}")
+        ext = ext.to(dtype=dtype)
+        return (1.0 - ext) * torch.finfo(dtype).min
+
+    def get_head_mask(self, head_mask, num_hidden_layers, is_attention_chunked=False):
+        if head_mask is None:
+            return [None] * num_hidden_layers
+        if head_mask.dim() == 1:
+            head_mask = head_mask[None, None, :, None, None].expand(num_hidden_layers, -1, -1, -1, -1)
+        elif head_mask.dim() == 2:
+            head_mask = head_mask[:, None, :, None, None]
+        head_mask = head_mask.to(dtype=self.dtype)
+        return head_mask
+
+    for m in model.modules():
+        if isinstance(m, PreTrainedModel):
+            cls = type(m)
+            if not hasattr(cls, "get_extended_attention_mask"):
+                cls.get_extended_attention_mask = get_extended_attention_mask
+            if not hasattr(cls, "get_head_mask"):
+                cls.get_head_mask = get_head_mask
+    return model
+
+
 def load_encoder(kind: str, name: str, device):
     """
     Load a DNA language model as a *feature extractor* (no language-modeling head
@@ -1020,18 +1061,17 @@ def load_encoder(kind: str, name: str, device):
                             ("use_cache", False),
                             ("output_attentions", False),
                             ("output_hidden_states", False),
-                            ("use_return_dict", True),
                             ("chunk_size_feed_forward", 0),
                         ):
                             if not hasattr(cfg, attr):
                                 setattr(cfg, attr, default)
                         kw["config"] = cfg
-                    model = _freeze(
-                        AutoModelForMaskedLM.from_pretrained(
-                            name, trust_remote_code=remote, **kw
-                        ),
-                        device,
+                    model = AutoModelForMaskedLM.from_pretrained(
+                        name, trust_remote_code=remote, **kw
                     )
+                    if remote:
+                        _patch_legacy_pretrained(model)
+                    model = _freeze(model, device)
                 break
             except (
                 Exception
