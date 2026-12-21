@@ -1833,6 +1833,93 @@ def _standardise_plant(df: pd.DataFrame, regression: bool) -> pd.DataFrame:
     return out.reset_index(drop=True)
 
 
+# --- Plant Genomic Benchmark splice sites (FASTA files, millions of windows) -----------
+_SPLICE_LABELS = {
+    "1": 1, "0": 0, "pos": 1, "positive": 1, "true": 1, "neg": 0, "negative": 0, "false": 0,
+}
+
+
+def parse_splice_label(header: str) -> int:
+    """Read the class from a FASTA header such as '>chrom1_72669|1' (the last explicit
+    0/1, pos/neg or true/false token wins)."""
+    toks = re.split(r"[\s|,;:_=/>]+", header.lower())
+    hits = [_SPLICE_LABELS[t] for t in toks if t in _SPLICE_LABELS]
+    if not hits:
+        raise ValueError(
+            f"No label found in FASTA header {header!r}; edit parse_splice_label() for this format."
+        )
+    return hits[-1]
+
+
+def locate_or_download_splice(site: str, split: str, search_dirs, local_dir=None, log=print) -> Path:
+    """
+    Path of `arabidopsis_thaliana_<site>_<split>.fa` (site = 'donor' | 'acceptor',
+    split = 'train' | 'test') from the Plant Genomic Benchmark. Looks in the pre-staged
+    folders (directly, or in a 'plant_genomic_benchmark', 'splicing' or 'plant' subfolder),
+    then the local data folder, and only then downloads it from the Hugging Face hub
+    (the training files are 0.7 to 1.1 GB, the test files 0.1 to 0.2 GB).
+    """
+    fname = f"arabidopsis_thaliana_{site}_{split}.fa"
+    bases = list(clean_dirs(search_dirs))
+    if local_dir is not None:
+        bases.append(Path(local_dir))
+    for base in bases:
+        for sub in ("", "plant_genomic_benchmark", "splicing", "plant"):
+            f = base / sub / fname
+            if f.is_file():
+                log(f"✅ {fname}: found in {f.parent}")
+                return f
+    log(f"⬇️  {fname} is not pre-staged; downloading it from the Hugging Face hub ({PGB_REPO}).")
+    from huggingface_hub import hf_hub_download
+
+    return Path(
+        hf_hub_download(repo_id=PGB_REPO, repo_type="dataset", filename=f"splicing/{fname}")
+    )
+
+
+def sample_splice_fasta(path, per_class: int, seed: int = 0):
+    """
+    One pass over a splice-site FASTA, keeping a uniform random sample of `per_class`
+    sequences of each class (reservoir sampling, so millions of records never sit in
+    memory). Sequences with symbols other than ACGT are skipped, so token positions stay
+    aligned later. Returns ({0: [seq, ...], 1: [seq, ...]}, {class: n_seen}, n_skipped).
+    """
+    import random
+
+    rng = random.Random(seed)
+    res, seen = {0: [], 1: []}, {0: 0, 1: 0}
+    skipped = 0
+    header, parts = None, []
+
+    def add(h, seq):
+        nonlocal skipped
+        seq = seq.upper()
+        if set(seq) - set("ACGT"):
+            skipped += 1
+            return
+        lab = parse_splice_label(h)
+        seen[lab] += 1
+        r = res[lab]
+        if len(r) < per_class:
+            r.append(seq)
+        else:
+            j = rng.randrange(seen[lab])
+            if j < per_class:
+                r[j] = seq
+
+    with open(path) as f:
+        for line in f:
+            if line.startswith(">"):
+                if header is not None:
+                    add(header, "".join(parts))
+                header, parts = line.strip(), []
+            else:
+                parts.append(line.strip())
+    if header is not None:
+        add(header, "".join(parts))
+    return res, seen, skipped
+
+
 def _find_plant_files(name: str, base: Path):
     """
     dict split -> path for the splits found under `base` (train and test required;

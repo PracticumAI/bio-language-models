@@ -59,7 +59,7 @@ Run in order; each has a matching deck.
 
 | Notebook | Deck | What it does | Needs |
 |---|---|---|---|
-| `DNA_01_Tokenizers_and_Embeddings.ipynb` | `03_DNA_Language_Models.pptx` | Cuts the same DNA four ways, measures how edits change tokens, embeds with NT at several layers, compares with a 4-mer baseline | CPU ok |
+| `DNA_01_Tokenizers_and_Embeddings.ipynb` | `03_DNA_Language_Models.pptx` | Cuts *Arabidopsis* splice-site windows four ways, measures how edits change tokens, then asks whether a frozen Nucleotide Transformer embedding can find a donor site: mean pooling vs reading the token at the site, against k-mer and position-aware baselines, with bootstrap CIs | GPU helpful; about 1.3 GB of data on the first run (or pre-stage it) |
 | `DNA_02_Frozen_Embedding_Benchmark.ipynb` | `04_Using_DNA_Models.pptx` | NT, DNABERT-2 and HyenaDNA frozen embeddings and a linear probe vs a k-mer baseline on two GenomicBenchmarks tasks (human), with CIs and paired differences | GPU recommended |
 | `DNA_03_Frozen_vs_LoRA.ipynb` | `04_Using_DNA_Models.pptx` | Frozen probe vs trained head vs LoRA (hand-written, no `peft` needed) at several training sizes | GPU, about 1 h (QUICK switch available) |
 | `DNA_04_Plant_Promoter_Strength.ipynb` | `04_Using_DNA_Models.pptx` | **Crop promoter strength** (Plant Genomic Benchmark, tobacco leaf and maize protoplast STARR-seq): frozen AgroNT 1B, NT-500M human-ref and NT v2 500M multi-species plus ridge regression vs GC-content and k-mer baselines, Spearman with bootstrap CIs, a learning curve over training-set size, a k-mer + embedding combined model, and a leaf-to-protoplast transfer test | GPU recommended |
@@ -70,7 +70,7 @@ Run in order; each has a matching deck.
 
 - **One environment for every notebook**, built with uv from `pyproject.toml`: `uv sync --extra newmodels --python 3.12` (`.python-version` pins 3.12). Python must stay at 3.11 or 3.12: the Plant Genomic Benchmark loader needs `datasets<4`, whose `dill` breaks on Python 3.14.
 - It uses `transformers>=5.16`. The old `transformers==4.28.1` pin (for DNABERT-2) is no longer needed: `dna_utils.py` patches the transformers 4 era remote code (DNABERT-2, HyenaDNA, NT v2) while it loads. Those patches are described in the comments next to `_tf_compat`, `_torch_jit_compat` and `_patch_legacy_pretrained`.
-- **Status:** `DNA_04` has been run end to end on the cluster in this environment (Python 3.12, transformers 5.27) with the real models. `Pfam_01` to `Pfam_05`, `ZS_01`, `ZS_02` and `DNA_01` to `DNA_03` still need to be re-run in it.
+- **Status:** `DNA_04` has been run end to end on the cluster in this environment (Python 3.12, transformers 5.27) with the real models. `DNA_01` was rewritten around the splice-site example, whose method ran on the cluster in a scratch notebook; the rewritten notebook itself has not been run. `Pfam_01` to `Pfam_05`, `ZS_01`, `ZS_02` and `DNA_02`, `DNA_03` still need to be re-run in it.
 - `environment.yml` and `environment_newmodels.yml` are the **older two-environment conda setup** and are no longer kept in step with `pyproject.toml`. `environment.yml` also installs `mamba-ssm` and `causal-conv1d` for Caduceus, which no lab uses.
 - Models that need a Hugging Face token (none of the current notebooks require one) read `HF_TOKEN` from a `.env` file at the repo root (git-ignored); the cache cell in each notebook handles it.
 
@@ -82,7 +82,8 @@ Each notebook looks for its data in `PRESTAGED_DIRS` (edit that list in the sett
 |---|---|---|
 | Pfam families | Pfam_01 to Pfam_05 | Built by `Pfam_01`, then reused as fixed splits |
 | ProteinGym assays | ZS_01, ZS_02 | A folder of unzipped assay CSVs or the ProteinGym zip. Anything not found is downloaded into `data/proteingym/` |
-| GenomicBenchmarks `human_nontata_promoters`, `human_enhancers_cohn` (**human**) | DNA_01, DNA_02, DNA_03 | Pre-stage as `<task>_train.csv` and `<task>_test.csv` (columns `seq,label`; `.parquet` and `.tsv` also work). Otherwise downloaded from the Hugging Face hub (`katarinagresova/Genomic_Benchmarks_<task>`, needs `datasets`) and cached as CSV |
+| GenomicBenchmarks `human_nontata_promoters`, `human_enhancers_cohn` (**human**) | DNA_02, DNA_03 | Pre-stage as `<task>_train.csv` and `<task>_test.csv` (columns `seq,label`; `.parquet` and `.tsv` also work). Otherwise downloaded from the Hugging Face hub (`katarinagresova/Genomic_Benchmarks_<task>`, needs `datasets`) and cached as CSV |
+| Plant Genomic Benchmark `splicing` FASTA files for *Arabidopsis* (`arabidopsis_thaliana_donor_train.fa` about 1.1 GB, `..._donor_test.fa` 160 MB; the acceptor files are similar) | DNA_01 | Pre-stage them directly in a `PRESTAGED_DIRS` folder or in a `plant_genomic_benchmark` / `splicing` subfolder; otherwise they are downloaded with `huggingface_hub`. Headers look like `>chrom1_72669|1` (the last field is the class); only about 2% of windows are real sites, so the notebook samples equal numbers of each class |
 | Plant Genomic Benchmark `promoter_strength.leaf` and `.protoplast` (170 bp, plants) | DNA_04 | Pre-stage as `<task>_train.csv`, `<task>_validation.csv`, `<task>_test.csv` (columns `seq,label`). The hub copy (`InstaDeepAI/plant-genomic-benchmark`) uses a loading script, which fails on `datasets` 4.x: use `datasets<4` or pre-stage the CSVs |
 
 Please cite:
@@ -105,6 +106,6 @@ Licenses differ between models and datasets; deck 05 has a license table. Check 
 ## Testing status (read before teaching)
 
 - `DNA_04` (plant promoter strength) has been run on the cluster with real AgroNT, NT v1 human-ref and NT v2 weights and the real Plant Genomic Benchmark data. Its results, and the numbers quoted in its text, come from that run.
-- The other DNA notebooks, and the `dna_utils.py` helpers they use, were last verified before the move to a single environment. **Not yet re-run:** `DNA_01` to `DNA_03` and the Pfam and ZS labs on transformers 5.x (check DNABERT-2 and HyenaDNA loading in particular). Please run them in order and report problems.
+- The other DNA notebooks, and the `dna_utils.py` helpers they use, were last verified before the move to a single environment. **Not yet re-run:** `DNA_01` (rewritten) to `DNA_03` and the Pfam and ZS labs on transformers 5.x (check DNABERT-2 and HyenaDNA loading in particular). Please run them in order and report problems.
 - Decks contain claims from memory and published summaries (for example Enformer input length, approximate genome sizes, the PlantCAD2 training data, license terms). Verify against the original sources before presenting.
 - AI-assisted content (text, code and slides) should be checked against authoritative sources before it is used for teaching or any decision.
