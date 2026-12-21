@@ -919,6 +919,43 @@ def stratified_subsample(df: pd.DataFrame, n: int, seed: int = 0) -> pd.DataFram
 # ======================================================================================
 # 6. Frozen embeddings
 # ======================================================================================
+import contextlib as _contextlib
+
+
+@_contextlib.contextmanager
+def _tf_compat():
+    """
+    Let older remote-code models (NT v2, DNABERT-2, ...) import on transformers 5.x.
+    transformers 5 dropped a few helpers that their custom modeling files import;
+    put them back while the model is being loaded, then remove them again.
+    """
+    import torch
+    from transformers import pytorch_utils as pu
+
+    added = []
+    if not hasattr(pu, "find_pruneable_heads_and_indices"):
+
+        def find_pruneable_heads_and_indices(
+            heads, n_heads, head_size, already_pruned_heads
+        ):
+            mask = torch.ones(n_heads, head_size)
+            heads = set(heads) - already_pruned_heads
+            for head in heads:
+                head = head - sum(1 if h < head else 0 for h in already_pruned_heads)
+                mask[head] = 0
+            mask = mask.view(-1).contiguous().eq(1)
+            return heads, torch.arange(len(mask))[mask].long()
+
+        pu.find_pruneable_heads_and_indices = find_pruneable_heads_and_indices
+        added.append("find_pruneable_heads_and_indices")
+    try:
+        yield
+    finally:
+        for n in added:
+            if hasattr(pu, n):
+                delattr(pu, n)
+
+
 def load_encoder(kind: str, name: str, device):
     """
     Load a DNA language model as a *feature extractor* (no language-modeling head
@@ -942,13 +979,14 @@ def load_encoder(kind: str, name: str, device):
         last_err = None
         for remote in orders:
             try:
-                tok = AutoTokenizer.from_pretrained(name, trust_remote_code=remote)
-                model = _freeze(
-                    AutoModelForMaskedLM.from_pretrained(
-                        name, trust_remote_code=remote
-                    ),
-                    device,
-                )
+                with _tf_compat():
+                    tok = AutoTokenizer.from_pretrained(name, trust_remote_code=remote)
+                    model = _freeze(
+                        AutoModelForMaskedLM.from_pretrained(
+                            name, trust_remote_code=remote
+                        ),
+                        device,
+                    )
                 break
             except (
                 Exception
@@ -966,10 +1004,17 @@ def load_encoder(kind: str, name: str, device):
             supports_layers=True,
         )
     remote = kind in ("dnabert2", "hyena")
-    with _torch_jit_compat():
+    with _torch_jit_compat(), _tf_compat():
         tok = AutoTokenizer.from_pretrained(name, trust_remote_code=remote)
+        kw = {}
+        if kind == "dnabert2":
+            # transformers > 4.28: the remote BertConfig must be the stock one, or
+            # AutoModel raises "config_class ... not consistent".
+            from transformers.models.bert.configuration_bert import BertConfig
+
+            kw["config"] = BertConfig.from_pretrained(name)
         model = _freeze(
-            AutoModel.from_pretrained(name, trust_remote_code=remote), device
+            AutoModel.from_pretrained(name, trust_remote_code=remote, **kw), device
         )
     return dict(
         kind=kind,
@@ -1464,8 +1509,7 @@ def ntv3_snv_llr(bundle, seq: str, batch_size: int = 16, progress=None) -> np.nd
     tok, model, device = bundle["tok"], bundle["model"], bundle["device"]
     L = len(seq)
     # Tokenize WITHOUT padding and pad here. Tokenizer releases differ in whether (and how)
-    # they pad and mask, so we do not depend on that: the token count is checked directly,
-    # and the padding mask is built by us (1 = a real base, 0 = padding).
+    # they pad, so we do not depend on that: the token count is checked directly.
     enc = tok(seq, add_special_tokens=False)
     real = np.asarray(enc["input_ids"], dtype=np.int64).reshape(-1)
     if len(real) != L:
@@ -1473,12 +1517,16 @@ def ntv3_snv_llr(bundle, seq: str, batch_size: int = 16, progress=None) -> np.nd
             f"Tokenizer did not give one token per base: {L} bases -> {len(real)} tokens "
             f"(first tokens: {tok.convert_ids_to_tokens(real[:8].tolist())})."
         )
-    pad_id = tok.pad_token_id
-    if pad_id is None:
-        raise ValueError("The NTv3 tokenizer has no pad token, so inputs cannot be padded.")
+    # Pad with N (an unknown base) that the model is allowed to see. Do NOT pad with <pad> and
+    # mask it out: checked on real NTv3 weights (ntv3_diagnostic.py), that gives nonsense
+    # (log-probabilities around -20000, forward/reverse-complement agreement ~0.05), while
+    # N padding or cropping to a multiple of 128 gives sensible, strand-consistent scores.
+    n_id = tok("N", add_special_tokens=False)["input_ids"]
+    if len(n_id) != 1:
+        raise ValueError(f"Expected one token for 'N', got {n_id}.")
     n_pad = (-L) % 128  # the model needs a length that is a multiple of 128
-    ids = np.concatenate([real, np.full(n_pad, int(pad_id), dtype=np.int64)])
-    att = np.concatenate([np.ones(L, dtype=np.int64), np.zeros(n_pad, dtype=np.int64)])
+    ids = np.concatenate([real, np.full(n_pad, int(n_id[0]), dtype=np.int64)])
+    att = np.ones(L + n_pad, dtype=np.int64)
     base_ids = np.array(bundle["base_ids"])
     out = np.full((L, 4), np.nan)
     todo = [p for p in range(L) if seq[p] in BASE_INDEX]
@@ -1599,7 +1647,7 @@ def scorer_for(bundle, frames=(0, 3), batch_size: int = 32):
     if kind == "ntv3":
         return (
             lambda s: ntv3_snv_llr(bundle, s, batch_size=max(1, batch_size // 2))
-        ), "ntv3|masked-position|v1"
+        ), "ntv3|masked-position|npad-v2"  # v2: N padding (v1 used <pad>+mask; its cached scores are wrong)
     if kind in ("hyena", "evo2"):
         return (
             lambda s: causal_snv_llr(bundle, s, batch_size=batch_size)
