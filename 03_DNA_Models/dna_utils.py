@@ -1353,11 +1353,22 @@ def _make_classifier_class():
             super().__init__()
             self.encoder = encoder
             self.head = nn.Linear(hidden, n_classes)
+            # True when no encoder weight learns: then the encoder runs without
+            # building a graph, so no activations are stored for backpropagation.
+            self.encoder_frozen = False
 
         def forward(self, input_ids, attention_mask, keep=None):
-            h = self.encoder(
-                input_ids=input_ids, attention_mask=attention_mask
-            ).last_hidden_state
+            import torch
+
+            if self.encoder_frozen:
+                with torch.no_grad():
+                    h = self.encoder(
+                        input_ids=input_ids, attention_mask=attention_mask
+                    ).last_hidden_state
+            else:
+                h = self.encoder(
+                    input_ids=input_ids, attention_mask=attention_mask
+                ).last_hidden_state
             w = (attention_mask if keep is None else keep).unsqueeze(-1).to(h.dtype)
             pooled = (h * w).sum(1) / w.sum(1).clamp(min=1.0)
             return self.head(pooled)
@@ -1380,6 +1391,7 @@ def finetune_classifier(
     max_tokens=None,
     patience: int = 2,
     log=print,
+    grad_checkpoint: bool = True,
 ):
     """
     Fine-tune a copy of the encoder in `bundle` on (seq,label) rows.  mode='lora': only
@@ -1388,8 +1400,14 @@ def finetune_classifier(
     training loop (a fair control).
     Early stopping on validation AUC. Returns dict(test_prob=..., val_auc=...,
     trainable=..., total=..., epochs_run=...).
+
+    Memory: the frozen encoder (mode='head') runs without storing activations; with
+    mode='lora', `grad_checkpoint=True` recomputes each layer's activations during the
+    backward pass instead of storing all of them (about 30% slower, several times less
+    GPU memory). Lower `batch_size` if a GPU is still too small.
     """
     import copy
+    import gc
     import torch
     import torch.nn as nn
     from sklearn.metrics import roc_auc_score
@@ -1399,6 +1417,12 @@ def finetune_classifier(
             "finetune_classifier is written for the Nucleotide Transformer (query/value attention layers)."
         )
     device = bundle["device"]
+    on_gpu = getattr(device, "type", str(device)) == "cuda"
+    if on_gpu:
+        # free whatever an earlier arm or cell left behind, and measure this run's peak
+        gc.collect()
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats()
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
     enc = copy.deepcopy(bundle["model"]).to(device)
@@ -1409,6 +1433,14 @@ def finetune_classifier(
         enc.to(device)
     hidden = int(enc.config.hidden_size)
     model = _make_classifier_class()(enc, hidden).to(device)
+    model.encoder_frozen = mode != "lora"
+    if mode == "lora" and grad_checkpoint:
+        try:
+            enc.gradient_checkpointing_enable(
+                gradient_checkpointing_kwargs={"use_reentrant": False}
+            )
+        except Exception:  # noqa: BLE001 - an encoder without support just uses more memory
+            pass
     params = [p for p in model.parameters() if p.requires_grad]
     trainable, total = count_trainable(model)
     opt = torch.optim.AdamW(params, lr=lr, weight_decay=0.01)
@@ -1472,7 +1504,12 @@ def finetune_classifier(
         total=total,
         epochs_run=ran,
     )
-    del model, enc, opt
+    del model, enc, opt, params, best_state
+    if on_gpu:
+        res["peak_gpu_gb"] = torch.cuda.max_memory_allocated() / 2**30
+        log(f"   peak GPU memory {res['peak_gpu_gb']:.1f} GB")
+        gc.collect()
+        torch.cuda.empty_cache()
     return res
 
 
