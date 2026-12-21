@@ -948,12 +948,37 @@ def _tf_compat():
 
         pu.find_pruneable_heads_and_indices = find_pruneable_heads_and_indices
         added.append("find_pruneable_heads_and_indices")
+    # Remote models written for transformers 4 never call post_init(), so the attribute
+    # that transformers 5 sets there (all_tied_weights_keys) is missing when it loads
+    # weights. Provide it on demand while loading, stored on the instance.
+    from transformers import PreTrainedModel
+
+    patched_pm = False
+    if not hasattr(PreTrainedModel, "all_tied_weights_keys"):
+
+        def _atk_get(self):
+            val = self.__dict__.get("all_tied_weights_keys")
+            if val is None:
+                try:
+                    val = self.get_expanded_tied_weights_keys(all_submodels=False)
+                except Exception:  # noqa: BLE001
+                    val = {}
+                self.__dict__["all_tied_weights_keys"] = val
+            return val
+
+        def _atk_set(self, val):
+            self.__dict__["all_tied_weights_keys"] = val
+
+        PreTrainedModel.all_tied_weights_keys = property(_atk_get, _atk_set)
+        patched_pm = True
     try:
         yield
     finally:
         for n in added:
             if hasattr(pu, n):
                 delattr(pu, n)
+        if patched_pm:
+            del PreTrainedModel.all_tied_weights_keys
 
 
 def load_encoder(kind: str, name: str, device):
