@@ -1397,7 +1397,7 @@ def finetune_classifier(
     max_tokens=None,
     patience: int = 2,
     log=print,
-    grad_checkpoint: bool = True,
+    grad_checkpoint: bool = False,
     amp: bool = True,
     feature_cache=None,
 ):
@@ -1419,9 +1419,10 @@ def finetune_classifier(
         pooling, head and loss stay in float32), and float32 matrix multiplications may
         use TensorFloat-32. Several times faster than full precision; the AUCs change
         only in the third decimal.
-      * grad_checkpoint=True (LoRA): recompute each layer's activations during the
-        backward pass instead of storing all of them (about 25% slower, much less GPU
-        memory). Set False if the GPU has memory to spare.
+      * grad_checkpoint (LoRA): False stores every layer's activations (about 7 GB for
+        the 500M Nucleotide Transformer at batch size 16). Set True to recompute them
+        during the backward pass instead: about 25% slower, much less GPU memory, for
+        a GPU that runs out of memory.
     """
     import copy
     import gc
