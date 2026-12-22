@@ -1022,6 +1022,36 @@ def _patch_legacy_pretrained(model):
     return model
 
 
+@contextlib.contextmanager
+def _no_meta_init():
+    """
+    transformers 5 builds every model on the "meta" device and fills in the weights later.
+    DNABERT-2's remote code builds its ALiBi bias inside __init__ from a mix of tensors
+    (torch.arange follows the meta device, torch.Tensor(list) stays on the CPU), which
+    fails with "Tensor on device meta is not on the expected device cpu!". While this
+    context is active the model is built on the CPU instead (117M parameters: fast, and
+    the real ALiBi values are computed correctly). Older transformers: no change.
+    """
+    import torch
+    from transformers import PreTrainedModel
+
+    orig = PreTrainedModel.__dict__.get("get_init_context")
+    if orig is None or not hasattr(orig, "__func__"):
+        yield
+        return
+    fn = orig.__func__
+
+    def patched(cls, *args, **kwargs):
+        ctxs = fn(cls, *args, **kwargs)
+        return [c for c in ctxs if not (isinstance(c, torch.device) and c.type == "meta")]
+
+    PreTrainedModel.get_init_context = classmethod(patched)
+    try:
+        yield
+    finally:
+        PreTrainedModel.get_init_context = orig
+
+
 def load_encoder(kind: str, name: str, device):
     """
     Load a DNA language model as a *feature extractor* (no language-modeling head
@@ -1089,7 +1119,8 @@ def load_encoder(kind: str, name: str, device):
             supports_layers=True,
         )
     remote = kind in ("dnabert2", "hyena")
-    with _torch_jit_compat(), _tf_compat():
+    no_meta = _no_meta_init() if kind == "dnabert2" else contextlib.nullcontext()
+    with _torch_jit_compat(), _tf_compat(), no_meta:
         tok = AutoTokenizer.from_pretrained(name, trust_remote_code=remote)
         kw = {}
         if kind == "dnabert2":
