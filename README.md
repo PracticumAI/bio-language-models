@@ -87,10 +87,6 @@ Downloaded from Hugging Face on first use; set `HF_HOME` to a shared folder to u
 
 Licenses differ between models and datasets; deck 04 has a license table. Check each before any use beyond teaching.
 
-## Testing status (read before teaching)
+## Use of AI disclosure
 
-- `DNA_04` (plant promoter strength) has been run on the cluster with real AgroNT, NT v1 human-ref and NT v2 weights and the real Plant Genomic Benchmark data. Its results, and the numbers quoted in its text, come from that run.
-- `DNA_03` (frozen vs LoRA) has been run on the cluster with the real Nucleotide Transformer 500M and GenomicBenchmarks enhancer data: about 12 minutes on a 22 GB GPU, using bfloat16 mixed precision and about 7 GB of GPU memory (`GRAD_CHECKPOINT = True` trades speed for less memory on smaller GPUs).
-- The other DNA notebooks, and the `dna_utils.py` helpers they use, were last verified before the move to a single environment. **Not yet re-run:** `DNA_01` (rewritten), `DNA_02` and the Pfam labs on transformers 5.x (check DNABERT-2 and HyenaDNA loading in particular). Please run them in order and report problems.
-- Decks contain claims from memory and published summaries (for example Enformer input length, approximate genome sizes, the PlantCAD2 training data, license terms). Verify against the original sources before presenting.
-- AI-assisted content (text, code and slides) should be checked against authoritative sources before it is used for teaching or any decision.
+AI was used to help in designing this cours. All AI generated text and code has been reviewed. All AI generated images have been noted.
