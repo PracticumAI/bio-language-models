@@ -1129,9 +1129,19 @@ def load_encoder(kind: str, name: str, device):
             from transformers.models.bert.configuration_bert import BertConfig
 
             kw["config"] = BertConfig.from_pretrained(name)
-        model = _freeze(
-            AutoModel.from_pretrained(name, trust_remote_code=remote, **kw), device
-        )
+        model = AutoModel.from_pretrained(name, trust_remote_code=remote, **kw)
+        if kind == "dnabert2":
+            # DNABERT-2's remote code uses a Triton flash-attention kernel whenever Triton
+            # imports, and that kernel is written for an old Triton ("dot() got an
+            # unexpected keyword argument 'trans_b'"). The code falls back to ordinary
+            # PyTorch attention when flash_attn_qkvpacked_func is None, so switch it off.
+            import sys
+
+            for mod_name in {type(m).__module__ for m in model.modules()}:
+                mod = sys.modules.get(mod_name)
+                if mod is not None and hasattr(mod, "flash_attn_qkvpacked_func"):
+                    mod.flash_attn_qkvpacked_func = None
+        model = _freeze(model, device)
     return dict(
         kind=kind,
         name=name,
