@@ -2,7 +2,7 @@
 
 Hands-on workshop material on **biological sequence language models**: protein models (ESM-2, ProtBERT, ProtT5, ESM C) and DNA models (Nucleotide Transformer, DNABERT-2, HyenaDNA, AgroNT, NTv3, Evo 2), taught with examples from **crop and livestock genomics**.
 
-The course is slide decks plus Jupyter notebooks, run on a Slurm cluster (GPU recommended) or in a workshop setting. A recurring cast keeps the notebooks readable: Dr. Rivera is a computational biologist at an agricultural genomics institute, and Dr. Brandt is a plant and animal breeder who asks the skeptical questions. The notebooks teach how to test whether a model actually helps, with baselines, ceilings and confidence intervals, rather than how to get a headline number.
+The course is slide decks plus Jupyter notebooks, run on a Slurm cluster (GPU recommended) or in a workshop setting. A recurring cast keeps the notebooks readable: Dr. Rivera is a computational biologist at an agricultural genomics institute, and Dr. Brandt is a plant and animal breeder who asks the skeptical questions. The notebooks teach how to test whether a model actually helps, with baselines and confidence intervals, rather than how to get a headline number.
 
 ## Repository layout
 
@@ -13,9 +13,15 @@ The course is slide decks plus Jupyter notebooks, run on a Slurm cluster (GPU re
 | `02_DNA_Models/` | DNA language models (`DNA_01` to `DNA_04`, plus `dna_utils.py`) |
 | `images/` | Figures used by notebooks and decks |
 | `pyproject.toml`, `environment.yml` | uv and conda environments, same package list (see "Environments") |
-| `_to_delete/` | Superseded material kept for review, not part of the course |
 
-Keep each `*_utils.py` next to the notebooks that import it, and run notebooks with their own folder as the working directory.
+Keep each `*_utils.py` next to the notebooks that import it, and run notebooks with their own folder as the working directory. Runs create git-ignored folders and files (`data/`, `.cache/`, `dna_results/`, `pfam_results/`, `pfam_summary.json`, and `01_Pfam_Classification/pfam_data_prep/`). The notebooks are committed with the outputs of one complete run on a GPU cluster; file paths in those outputs are shown as `/path/to/bio-language-models`.
+
+## Quick start
+
+1. `uv sync --python 3.12` (or create the conda environment from `environment.yml`), then open the notebooks with that environment as the kernel.
+2. Protein labs: run `Pfam_01` first. It builds the data splits that `Pfam_02` to `Pfam_05` read. `Pfam_04` ends with the comparison table, which uses every model run so far.
+3. DNA labs: run `DNA_01` to `DNA_04` in order. Each notebook has a `QUICK = True` switch that shrinks it to a short check that everything runs.
+4. Optional: put a Hugging Face token in a `.env` file at the repo root (`HF_TOKEN=...`) to avoid anonymous rate limits.
 
 ## Course map
 
@@ -55,13 +61,13 @@ Run in order; each has a matching deck.
 
 - **One environment for every notebook**, built with uv from `pyproject.toml`: `uv sync --python 3.12` (`.python-version` pins 3.12). Python must stay at 3.11 or 3.12: the Plant Genomic Benchmark loader needs `datasets<4`, whose `dill` breaks on Python 3.14.
 - It uses `transformers>=5.16`. The old `transformers==4.28.1` pin (for DNABERT-2) is no longer needed: `dna_utils.py` patches the transformers 4 era remote code (DNABERT-2, HyenaDNA, NT v2) while it loads. Those patches are described in the comments next to `_tf_compat`, `_torch_jit_compat` and `_patch_legacy_pretrained`.
-- **Status:** `DNA_03` and `DNA_04` have been run end to end on the cluster in this environment (Python 3.12, transformers 5.27) with the real models. `DNA_01` was rewritten around the splice-site example, whose method ran on the cluster in a scratch notebook; the rewritten notebook itself has not been run. `Pfam_01` to `Pfam_05` and `DNA_02` still need to be re-run in it.
+- **Status:** every notebook has been run end to end on a GPU cluster in this environment (Python 3.12, transformers 5.27.1, torch 2.16), and the committed outputs come from those runs. Timing that was measured: `DNA_03` takes about 12 minutes on a 22 GB GPU.
 - `environment.yml` is a conda mirror of the `pyproject.toml` package list (Python 3.12); keep the two in step. Install a CUDA build of `torch` separately on a GPU cluster if the default does not match its drivers.
 - Models that need a Hugging Face token (none of the current notebooks require one) read `HF_TOKEN` from a `.env` file at the repo root (git-ignored); the cache cell in each notebook handles it.
 
 ## Data: pre-staged first, download second
 
-Each notebook looks for its data in `PRESTAGED_DIRS` (edit that list in the settings cell) and downloads only what is missing. The default list includes `$BIOAI_DATA_DIR`, `/blue/bioai/data`, `/orange/bioai/data`, `/data/bioai`, `<repo>/data` and `~/bioai_data` (directly, or in a task subfolder such as `mpra/`, `kircher_mpra/`, `dna/`, `genomic_benchmarks/`). The environment variable name `BIOAI_DATA_DIR` and these site paths are unchanged by the rename: they are placeholders for your own shared data location. Model weights follow `HF_HOME` if it is already set (for example a shared model cache), otherwise `./.cache/huggingface`.
+Each notebook looks for its data in `PRESTAGED_DIRS` (edit that list in the settings cell) and downloads only what is missing. The default list includes `$BIOAI_DATA_DIR`, `/blue/bioai/data`, `/orange/bioai/data`, `/data/bioai`, `<repo>/data` and `~/bioai_data` (directly, or in a task subfolder such as `genomic_benchmarks/`, `dna/` or `plant_genomic_benchmark/`). The environment variable name `BIOAI_DATA_DIR` and these site paths are unchanged by the rename: they are placeholders for your own shared data location. Model weights follow `HF_HOME` if it is already set (for example a shared model cache), otherwise `./.cache/huggingface`.
 
 | Data | Used by | Notes |
 |---|---|---|
@@ -80,7 +86,7 @@ Please cite:
 Downloaded from Hugging Face on first use; set `HF_HOME` to a shared folder to use pre-staged copies.
 
 - Protein: ESM-2 (150M), ProtBERT, `Rostlab/prot_t5_xl_half_uniref50-enc` (ProtT5 encoder), ESM C 300M.
-- `InstaDeepAI/nucleotide-transformer-500m-human-ref` and `...-500m-1000g`.
+- `InstaDeepAI/nucleotide-transformer-500m-human-ref` (DNA_01 to DNA_04).
 - `zhihan1996/DNABERT-2-117M` (needs `trust_remote_code`).
 - `LongSafari/hyenadna-medium-160k-seqlen-hf` (needs `trust_remote_code`; the notebook skips it if it cannot load).
 - DNA_04: `InstaDeepAI/agro-nucleotide-transformer-1b` (AgroNT, plants) and `InstaDeepAI/nucleotide-transformer-v2-500m-multi-species` (needs `trust_remote_code`). Both CC BY-NC-SA 4.0: non-commercial use only.
@@ -89,4 +95,4 @@ Licenses differ between models and datasets; deck 04 has a license table. Check 
 
 ## Use of AI disclosure
 
-AI was used to help in designing this cours. All AI generated text and code has been reviewed. All AI generated images have been noted.
+AI was used to help design this course. All AI generated text and code has been reviewed. All AI generated images have been noted.

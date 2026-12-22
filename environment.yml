@@ -13,7 +13,6 @@ dependencies:
   - scipy
   - scikit-learn
   - matplotlib
-  - seaborn
   - tqdm
   - packaging
   - requests
@@ -30,7 +29,5 @@ dependencies:
       - accelerate
       - sentencepiece
       - protobuf
-      - biopython
       - einops
       - "datasets>=3.2,<4"
-      - peft
