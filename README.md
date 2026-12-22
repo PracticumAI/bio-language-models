@@ -10,10 +10,9 @@ The course is slide decks plus Jupyter notebooks, run on a Slurm cluster (GPU re
 |---|---|
 | `presentations/` | Five slide decks (`01_` to `05_`), one per topic block below |
 | `01_Pfam_Classification/` | Protein family classification with frozen embeddings (`Pfam_01` to `Pfam_05`, plus `pfam_utils.py`) |
-| `02_Zero_Shot_Variant_Effects/` | Protein models as scorers, no training (`ZS_01`, `ZS_02`, plus `zs_utils.py`) |
-| `03_DNA_Models/` | DNA language models (`DNA_01` to `DNA_04`, plus `dna_utils.py`) |
+| `02_DNA_Models/` | DNA language models (`DNA_01` to `DNA_04`, plus `dna_utils.py`) |
 | `images/` | Figures used by notebooks and decks |
-| `environment.yml`, `environment_newmodels.yml` | Conda environments (see "Environments") |
+| `pyproject.toml`, `environment.yml` | uv and conda environments, same package list (see "Environments") |
 | `_to_delete/` | Superseded material kept for review, not part of the course |
 
 Keep each `*_utils.py` next to the notebooks that import it, and run notebooks with their own folder as the working directory.
@@ -28,8 +27,6 @@ Keep each `*_utils.py` next to the notebooks that import it, and run notebooks w
 | `04_Using_DNA_Models.pptx` | `DNA_02` to `DNA_04` | Frozen embeddings vs fine-tuning, fair comparisons, crop promoters |
 | `05_Sequence_to_Function_Models.pptx` | `Pfam_05` | Newer models (ESM C, NTv3, Evo 2) and sequence-to-function models (Enformer, Borzoi, AlphaGenome), their limits and licenses |
 
-The zero-shot protein labs (`ZS_01`, `ZS_02`) follow the Pfam lab and have no dedicated deck.
-
 ### Protein labs (`01_Pfam_Classification/`)
 
 | Notebook | What it does |
@@ -38,22 +35,11 @@ The zero-shot protein labs (`ZS_01`, `ZS_02`) follow the Pfam lab and have no de
 | `Pfam_02_ProtBERT.ipynb` | Frozen ProtBERT embeddings plus a lightweight classifier |
 | `Pfam_03_ESM-2.ipynb` | Same protocol with ESM-2 |
 | `Pfam_04_ProtT5.ipynb` | Same protocol with the ProtT5 encoder; holds the verdict comparison table |
-| `Pfam_05_ESMC.ipynb` | Same exam with ESM C 300M. Needs `environment_newmodels.yml` (transformers >= 5.16). Candidate model ids are tried in order: `biohub/ESMC-300M`, `biohub/ESMC-300M-hf`, `Synthyra/ESMplusplus_small` |
+| `Pfam_05_ESMC.ipynb` | Same exam with ESM C 300M. Needs transformers >= 5.16 (the standard environment has it). Candidate model ids are tried in order: `biohub/ESMC-300M`, `biohub/ESMC-300M-hf`, `Synthyra/ESMplusplus_small` |
 
 All model notebooks keep Hugging Face downloads in `./.cache/huggingface` inside the repo (the cache cell runs before the library import), re-fingerprint the exam files, and log runs to `pfam_summary.json` so only runs on the same data are compared.
 
-### Zero-shot protein labs (`02_Zero_Shot_Variant_Effects/`)
-
-Two notebooks use protein language models as **scorers** (no training, no labels):
-
-| Notebook | Question |
-|---|---|
-| `ZS_01_Mutation_Effects.ipynb` | Do masked-LM log-odds scores rank the effects of single mutations in five enzymes (ProteinGym DMS data)? Compares ESM-2 8M/35M/150M/650M, ProtBERT, BLOSUM62 and an experiment-vs-experiment ceiling |
-| `ZS_02_Active_Site.ipynb` | Is the model confident at UniProt-annotated active, binding and metal-binding residues? |
-
-Run `ZS_01` first: its model scores are cached in `zs_results/` and reused by `ZS_02`. ProteinGym has few crop or livestock proteins, so the five enzymes are kept as general examples; swap in your own assay data if you have a crop or livestock protein with measured variants.
-
-### DNA labs (`03_DNA_Models/`)
+### DNA labs (`02_DNA_Models/`)
 
 Run in order; each has a matching deck.
 
@@ -68,10 +54,10 @@ Run in order; each has a matching deck.
 
 ## Environments
 
-- **One environment for every notebook**, built with uv from `pyproject.toml`: `uv sync --extra newmodels --python 3.12` (`.python-version` pins 3.12). Python must stay at 3.11 or 3.12: the Plant Genomic Benchmark loader needs `datasets<4`, whose `dill` breaks on Python 3.14.
+- **One environment for every notebook**, built with uv from `pyproject.toml`: `uv sync --python 3.12` (`.python-version` pins 3.12). Python must stay at 3.11 or 3.12: the Plant Genomic Benchmark loader needs `datasets<4`, whose `dill` breaks on Python 3.14.
 - It uses `transformers>=5.16`. The old `transformers==4.28.1` pin (for DNABERT-2) is no longer needed: `dna_utils.py` patches the transformers 4 era remote code (DNABERT-2, HyenaDNA, NT v2) while it loads. Those patches are described in the comments next to `_tf_compat`, `_torch_jit_compat` and `_patch_legacy_pretrained`.
-- **Status:** `DNA_03` and `DNA_04` have been run end to end on the cluster in this environment (Python 3.12, transformers 5.27) with the real models. `DNA_01` was rewritten around the splice-site example, whose method ran on the cluster in a scratch notebook; the rewritten notebook itself has not been run. `Pfam_01` to `Pfam_05`, `ZS_01`, `ZS_02` and `DNA_02` still need to be re-run in it.
-- `environment.yml` and `environment_newmodels.yml` are the **older two-environment conda setup** and are no longer kept in step with `pyproject.toml`. `environment.yml` also installs `mamba-ssm` and `causal-conv1d` for Caduceus, which no lab uses.
+- **Status:** `DNA_03` and `DNA_04` have been run end to end on the cluster in this environment (Python 3.12, transformers 5.27) with the real models. `DNA_01` was rewritten around the splice-site example, whose method ran on the cluster in a scratch notebook; the rewritten notebook itself has not been run. `Pfam_01` to `Pfam_05` and `DNA_02` still need to be re-run in it.
+- `environment.yml` is a conda mirror of the `pyproject.toml` package list (Python 3.12); keep the two in step. Install a CUDA build of `torch` separately on a GPU cluster if the default does not match its drivers.
 - Models that need a Hugging Face token (none of the current notebooks require one) read `HF_TOKEN` from a `.env` file at the repo root (git-ignored); the cache cell in each notebook handles it.
 
 ## Data: pre-staged first, download second
@@ -81,7 +67,6 @@ Each notebook looks for its data in `PRESTAGED_DIRS` (edit that list in the sett
 | Data | Used by | Notes |
 |---|---|---|
 | Pfam families | Pfam_01 to Pfam_05 | Built by `Pfam_01`, then reused as fixed splits |
-| ProteinGym assays | ZS_01, ZS_02 | A folder of unzipped assay CSVs or the ProteinGym zip. Anything not found is downloaded into `data/proteingym/` |
 | GenomicBenchmarks `human_nontata_promoters`, `human_enhancers_cohn` (**human**) | DNA_02, DNA_03 | Pre-stage as `<task>_train.csv` and `<task>_test.csv` (columns `seq,label`; `.parquet` and `.tsv` also work). Otherwise downloaded from the Hugging Face hub (`katarinagresova/Genomic_Benchmarks_<task>`, needs `datasets`) and cached as CSV |
 | Plant Genomic Benchmark `splicing` FASTA files for *Arabidopsis* (`arabidopsis_thaliana_donor_train.fa` about 1.1 GB, `..._donor_test.fa` 160 MB; the acceptor files are similar) | DNA_01 | Pre-stage them directly in a `PRESTAGED_DIRS` folder or in a `plant_genomic_benchmark` / `splicing` subfolder; otherwise they are downloaded with `huggingface_hub`. Headers look like `>chrom1_72669|1` (the last field is the class); only about 2% of windows are real sites, so the notebook samples equal numbers of each class |
 | Plant Genomic Benchmark `promoter_strength.leaf` and `.protoplast` (170 bp, plants) | DNA_04 | Pre-stage as `<task>_train.csv`, `<task>_validation.csv`, `<task>_test.csv` (columns `seq,label`). The hub copy (`InstaDeepAI/plant-genomic-benchmark`) uses a loading script, which fails on `datasets` 4.x: use `datasets<4` or pre-stage the CSVs |
@@ -95,7 +80,7 @@ Please cite:
 
 Downloaded from Hugging Face on first use; set `HF_HOME` to a shared folder to use pre-staged copies.
 
-- Protein: ESM-2 (8M to 650M), ProtBERT, `Rostlab/prot_t5_xl_half_uniref50-enc` (ProtT5 encoder), ESM C 300M.
+- Protein: ESM-2 (150M), ProtBERT, `Rostlab/prot_t5_xl_half_uniref50-enc` (ProtT5 encoder), ESM C 300M.
 - `InstaDeepAI/nucleotide-transformer-500m-human-ref` and `...-500m-1000g`.
 - `zhihan1996/DNABERT-2-117M` (needs `trust_remote_code`).
 - `LongSafari/hyenadna-medium-160k-seqlen-hf` (needs `trust_remote_code`; the notebook skips it if it cannot load).
@@ -107,6 +92,6 @@ Licenses differ between models and datasets; deck 05 has a license table. Check 
 
 - `DNA_04` (plant promoter strength) has been run on the cluster with real AgroNT, NT v1 human-ref and NT v2 weights and the real Plant Genomic Benchmark data. Its results, and the numbers quoted in its text, come from that run.
 - `DNA_03` (frozen vs LoRA) has been run on the cluster with the real Nucleotide Transformer 500M and GenomicBenchmarks enhancer data: about 12 minutes on a 22 GB GPU, using bfloat16 mixed precision and about 7 GB of GPU memory (`GRAD_CHECKPOINT = True` trades speed for less memory on smaller GPUs).
-- The other DNA notebooks, and the `dna_utils.py` helpers they use, were last verified before the move to a single environment. **Not yet re-run:** `DNA_01` (rewritten), `DNA_02` and the Pfam and ZS labs on transformers 5.x (check DNABERT-2 and HyenaDNA loading in particular). Please run them in order and report problems.
+- The other DNA notebooks, and the `dna_utils.py` helpers they use, were last verified before the move to a single environment. **Not yet re-run:** `DNA_01` (rewritten), `DNA_02` and the Pfam labs on transformers 5.x (check DNABERT-2 and HyenaDNA loading in particular). Please run them in order and report problems.
 - Decks contain claims from memory and published summaries (for example Enformer input length, approximate genome sizes, the PlantCAD2 training data, license terms). Verify against the original sources before presenting.
 - AI-assisted content (text, code and slides) should be checked against authoritative sources before it is used for teaching or any decision.
