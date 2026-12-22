@@ -8,7 +8,7 @@ The course is slide decks plus Jupyter notebooks, run on a Slurm cluster (GPU re
 
 | Folder | Contents |
 |---|---|
-| `presentations/` | Five slide decks (`01_` to `05_`), one per topic block below |
+| `presentations/` | Four slide decks (`01_` to `04_`), one per topic block below |
 | `01_Pfam_Classification/` | Protein family classification with frozen embeddings (`Pfam_01` to `Pfam_05`, plus `pfam_utils.py`) |
 | `02_DNA_Models/` | DNA language models (`DNA_01` to `DNA_04`, plus `dna_utils.py`) |
 | `images/` | Figures used by notebooks and decks |
@@ -22,10 +22,9 @@ Keep each `*_utils.py` next to the notebooks that import it, and run notebooks w
 | Deck | Notebooks | Topic |
 |---|---|---|
 | `01_LLMs_to_Biological_Sequences.pptx` | `Pfam_01` to `Pfam_04` | From language models to protein and DNA sequences; Pfam classification with ProtBERT, ESM-2 and ProtT5 |
-| `02_From_Variants_to_Traits.pptx` | (none) | Zero-shot scoring of regulatory variants. The human-MPRA lab that went with it was retired because the models did not beat simple baselines; it is kept in `_to_delete/dna_notebooks/` |
-| `03_DNA_Language_Models.pptx` | `DNA_01` | Tokenizers, the DNA model zoo (including plant-trained models) |
-| `04_Using_DNA_Models.pptx` | `DNA_02` to `DNA_04` | Frozen embeddings vs fine-tuning, fair comparisons, crop promoters |
-| `05_Sequence_to_Function_Models.pptx` | `Pfam_05` | Newer models (ESM C, NTv3, Evo 2) and sequence-to-function models (Enformer, Borzoi, AlphaGenome), their limits and licenses |
+| `02_DNA_Language_Models.pptx` | `DNA_01` | Tokenizers, the DNA model zoo (including plant-trained models) |
+| `03_Using_DNA_Models.pptx` | `DNA_02` to `DNA_04` | Frozen embeddings vs fine-tuning, fair comparisons, crop promoters |
+| `04_Sequence_to_Function_Models.pptx` | `Pfam_05` | Newer models (ESM C, NTv3, Evo 2) and sequence-to-function models (Enformer, Borzoi, AlphaGenome), their limits and licenses |
 
 ### Protein labs (`01_Pfam_Classification/`)
 
@@ -45,10 +44,10 @@ Run in order; each has a matching deck.
 
 | Notebook | Deck | What it does | Needs |
 |---|---|---|---|
-| `DNA_01_Tokenizers_and_Embeddings.ipynb` | `03_DNA_Language_Models.pptx` | Cuts *Arabidopsis* splice-site windows four ways, measures how edits change tokens, then asks whether a frozen Nucleotide Transformer embedding can find a donor site: mean pooling vs reading the token at the site, against k-mer and position-aware baselines, with bootstrap CIs | GPU helpful; about 1.3 GB of data on the first run (or pre-stage it) |
-| `DNA_02_Frozen_Embedding_Benchmark.ipynb` | `04_Using_DNA_Models.pptx` | NT, DNABERT-2 and HyenaDNA frozen embeddings and a linear probe vs a k-mer baseline on two GenomicBenchmarks tasks (human), with CIs and paired differences | GPU recommended |
-| `DNA_03_Frozen_vs_LoRA.ipynb` | `04_Using_DNA_Models.pptx` | Frozen probe vs trained head vs LoRA (hand-written, no `peft` needed) at several training sizes | GPU (about 7 GB of GPU memory; about 12 min on a 22 GB GPU; QUICK switch available) |
-| `DNA_04_Plant_Promoter_Strength.ipynb` | `04_Using_DNA_Models.pptx` | **Crop promoter strength** (Plant Genomic Benchmark, tobacco leaf and maize protoplast STARR-seq): frozen AgroNT 1B, NT-500M human-ref and NT v2 500M multi-species plus ridge regression vs GC-content and k-mer baselines, Spearman with bootstrap CIs, a learning curve over training-set size, a k-mer + embedding combined model, and a leaf-to-protoplast transfer test | GPU recommended |
+| `DNA_01_Tokenizers_and_Embeddings.ipynb` | `02_DNA_Language_Models.pptx` | Cuts *Arabidopsis* splice-site windows four ways, measures how edits change tokens, then asks whether a frozen Nucleotide Transformer embedding can find a donor site: mean pooling vs reading the token at the site, against k-mer and position-aware baselines, with bootstrap CIs | GPU helpful; about 1.3 GB of data on the first run (or pre-stage it) |
+| `DNA_02_Frozen_Embedding_Benchmark.ipynb` | `03_Using_DNA_Models.pptx` | NT, DNABERT-2 and HyenaDNA frozen embeddings and a linear probe vs a k-mer baseline on two GenomicBenchmarks tasks (human), with CIs and paired differences | GPU recommended |
+| `DNA_03_Frozen_vs_LoRA.ipynb` | `03_Using_DNA_Models.pptx` | Frozen probe vs trained head vs LoRA (hand-written, no `peft` needed) at several training sizes | GPU (about 7 GB of GPU memory; about 12 min on a 22 GB GPU; QUICK switch available) |
+| `DNA_04_Plant_Promoter_Strength.ipynb` | `03_Using_DNA_Models.pptx` | **Crop promoter strength** (Plant Genomic Benchmark, tobacco leaf and maize protoplast STARR-seq): frozen AgroNT 1B, NT-500M human-ref and NT v2 500M multi-species plus ridge regression vs GC-content and k-mer baselines, Spearman with bootstrap CIs, a learning curve over training-set size, a k-mer + embedding combined model, and a leaf-to-protoplast transfer test | GPU recommended |
 
 `dna_utils.py` holds the helpers (data lookup, scoring recipes, baselines, statistics, plant-benchmark loaders).
 
@@ -86,7 +85,7 @@ Downloaded from Hugging Face on first use; set `HF_HOME` to a shared folder to u
 - `LongSafari/hyenadna-medium-160k-seqlen-hf` (needs `trust_remote_code`; the notebook skips it if it cannot load).
 - DNA_04: `InstaDeepAI/agro-nucleotide-transformer-1b` (AgroNT, plants) and `InstaDeepAI/nucleotide-transformer-v2-500m-multi-species` (needs `trust_remote_code`). Both CC BY-NC-SA 4.0: non-commercial use only.
 
-Licenses differ between models and datasets; deck 05 has a license table. Check each before any use beyond teaching.
+Licenses differ between models and datasets; deck 04 has a license table. Check each before any use beyond teaching.
 
 ## Testing status (read before teaching)
 
