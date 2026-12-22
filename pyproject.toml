@@ -12,13 +12,9 @@ extend-exclude = '''
 name = "bio-language-models"
 version = "0.1.0"
 description = "Hands-on workshop material on biological sequence language models."
-requires-python = ">=3.11"
+requires-python = ">=3.11,<3.13"
 
-# Packages for the "newer models" notebooks (Pfam_05_ESMC, DNA_05_Newer_DNA_Models).
-# Mirrors environment_newmodels.yml, which remains the way to build that environment;
-# use `pip install .[newmodels]` only if you are not using conda.
-[project.optional-dependencies]
-newmodels = [
+dependencies = [
     "numpy",
     "pandas",
     "scipy",
@@ -38,8 +34,17 @@ newmodels = [
     "huggingface-hub",
     "safetensors",
     "accelerate",
+    "sentencepiece",
+    "protobuf",
     "biopython",
+    "datasets>=3.2,<4",
+    "peft",
 ]
+
+# One environment for ALL notebooks (Pfam_01 to Pfam_05 and DNA_01 to DNA_04).
+# Python must stay below 3.13: datasets<4 (needed by the Plant Genomic Benchmark loader)
+# uses a dill that breaks on Python 3.14 ("Pickler._batch_setitems() takes 2 positional arguments").
+# Use:  uv sync --python 3.12    (environment.yml mirrors this list for conda users)
 
 # The repository holds notebooks, not an importable package.
 [tool.setuptools]

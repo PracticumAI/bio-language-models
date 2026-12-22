@@ -1,75 +1,35 @@
+# Conda mirror of pyproject.toml (the source of truth is pyproject.toml; uv users run `uv sync --python 3.12`).
+# Keep the package list in step with pyproject.toml.
+# For GPU on clusters, install the CUDA build of torch that matches the cluster's drivers instead of the default.
 name: bio-language-models
 channels:
   - conda-forge
-  - pytorch
-  - defaults
 
 dependencies:
-  # -----------------------
-  # Core
-  # -----------------------
-  - python=3.11
+  - python=3.12
   - pip
-  - setuptools>=70.1
-  - wheel
-
-  # -----------------------
-  # Scientific Python
-  # -----------------------
   - numpy
   - pandas
   - scipy
   - scikit-learn
-  - statsmodels
-
-  # -----------------------
-  # Visualization / Notebooks
-  # -----------------------
   - matplotlib
   - seaborn
   - tqdm
+  - packaging
+  - requests
   - ipykernel
   - notebook
   - jupyterlab
   - ipywidgets
-
-
-  # -----------------------
-  # Utilities
-  # -----------------------
-  - requests
-  - ninja
-
   - pip:
-        # -----------------------
-      # PyTorch (CPU by default)
-      # For GPU on clusters, install CUDA-specific build separately
-      # -----------------------
       - torch
-      - torchvision
-      - torchaudio
-      # Hugging Face ecosystem
-      # DNABERT-2 custom code was published against Transformers 4.28.x.
-      - transformers==4.28.1
-      - tokenizers==0.13.3
-      - datasets
-      - evaluate
-      - accelerate
+      - "transformers>=5.16"
+      - tokenizers
       - huggingface-hub
       - safetensors
+      - accelerate
       - sentencepiece
-      - peft
-
-
-      # State-space architecture notebook dependencies (Caduceus)
-      # These provide the `mamba_ssm` runtime used by Caduceus remote code.
-      # On some systems, wheels may be unavailable and pip may try local builds.
-      - mamba-ssm
-      - causal-conv1d
-
-      # Bio sequence tools
+      - protobuf
       - biopython
-      - einops
-
-      # Embedding visualization
-      - umap-learn
+      - "datasets>=3.2,<4"
+      - peft

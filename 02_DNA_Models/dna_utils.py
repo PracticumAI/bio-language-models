@@ -11,7 +11,7 @@ What lives here (so the notebooks can stay focused on the story):
   * zero-shot scoring of single-nucleotide variants with
         - Nucleotide Transformer (masked language model over non-overlapping 6-mers)
         - HyenaDNA (causal language model over single nucleotides)
-        - NTv3 (masked language model over single nucleotides; added for DNA_05)
+        - NTv3 (masked language model over single nucleotides; kept from the retired DNA_05 notebook)
         - Evo 2 (causal language model over single nucleotides; optional, needs the
           `evo2` package and a CUDA GPU)
   * labeled DNA classification tasks (GenomicBenchmarks): pre-staged lookup, then
@@ -19,7 +19,7 @@ What lives here (so the notebooks can stay focused on the story):
   * plant regulatory-sequence tasks (Plant Genomic Benchmark: promoter / terminator
     strength, polyadenylation, ...):
     pre-staged lookup, then download; ridge-regression probes and regression statistics
-    (added for DNA_06)
+    (added for DNA_04)
   * frozen embeddings from Nucleotide Transformer, DNABERT-2 and HyenaDNA; linear probes
     with confidence intervals
   * a small, dependency-free LoRA implementation and training loop (for the
@@ -499,6 +499,37 @@ def nt_token_view(bundle, seq: str, idx: int, frame: int = 0, top_k: int = 5) ->
 
 # ---- HyenaDNA (causal LM over single nucleotides)
 # ------------------------------------------------------
+import contextlib
+
+
+@contextlib.contextmanager
+def _torch_jit_compat():
+    """HyenaDNA's downloaded code decorates a helper with `@torch.jit.script` at import
+    time. Recent PyTorch releases no longer provide `torch.jit.script`, so importing the
+    model fails with "module 'torch.jit' has no attribute 'script'". That decorator
+    is only a speed-up, so while the model code is imported we substitute one that
+    returns the function unchanged. If `torch.jit.script` exists, nothing is touched.
+    The original state is restored afterwards, so other libraries are unaffected."""
+    import torch
+
+    jit = getattr(torch, "jit", None)
+    if jit is None or hasattr(jit, "script"):
+        yield
+        return
+
+    def _passthrough(obj=None, *args, **kwargs):
+        return obj if obj is not None else (lambda f: f)
+
+    jit.script = _passthrough
+    try:
+        yield
+    finally:
+        try:
+            del jit.script
+        except AttributeError:
+            pass
+
+
 def load_hyena(name: str, device):
     """Load a HyenaDNA causal language model (needs trust_remote_code: the
     architecture's code is downloaded with
@@ -507,10 +538,11 @@ def load_hyena(name: str, device):
     """
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
-    tok = AutoTokenizer.from_pretrained(name, trust_remote_code=True)
-    model = _freeze(
-        AutoModelForCausalLM.from_pretrained(name, trust_remote_code=True), device
-    )
+    with _torch_jit_compat():
+        tok = AutoTokenizer.from_pretrained(name, trust_remote_code=True)
+        model = _freeze(
+            AutoModelForCausalLM.from_pretrained(name, trust_remote_code=True), device
+        )
     ids = tok("ACGT", add_special_tokens=False)["input_ids"]
     if len(ids) != 4:
         raise ValueError(
@@ -887,6 +919,109 @@ def stratified_subsample(df: pd.DataFrame, n: int, seed: int = 0) -> pd.DataFram
 # ======================================================================================
 # 6. Frozen embeddings
 # ======================================================================================
+import contextlib as _contextlib
+
+
+@_contextlib.contextmanager
+def _tf_compat():
+    """
+    Let older remote-code models (NT v2, DNABERT-2, ...) import on transformers 5.x.
+    transformers 5 dropped a few helpers that their custom modeling files import;
+    put them back while the model is being loaded, then remove them again.
+    """
+    import torch
+    from transformers import pytorch_utils as pu
+
+    added = []
+    if not hasattr(pu, "find_pruneable_heads_and_indices"):
+
+        def find_pruneable_heads_and_indices(
+            heads, n_heads, head_size, already_pruned_heads
+        ):
+            mask = torch.ones(n_heads, head_size)
+            heads = set(heads) - already_pruned_heads
+            for head in heads:
+                head = head - sum(1 if h < head else 0 for h in already_pruned_heads)
+                mask[head] = 0
+            mask = mask.view(-1).contiguous().eq(1)
+            return heads, torch.arange(len(mask))[mask].long()
+
+        pu.find_pruneable_heads_and_indices = find_pruneable_heads_and_indices
+        added.append("find_pruneable_heads_and_indices")
+    # Remote models written for transformers 4 never call post_init(), so the attribute
+    # that transformers 5 sets there (all_tied_weights_keys) is missing when it loads
+    # weights. Provide it on demand while loading, stored on the instance.
+    from transformers import PreTrainedModel
+
+    patched_pm = False
+    if not hasattr(PreTrainedModel, "all_tied_weights_keys"):
+
+        def _atk_get(self):
+            val = self.__dict__.get("all_tied_weights_keys")
+            if val is None:
+                try:
+                    val = self.get_expanded_tied_weights_keys(all_submodels=False)
+                except Exception:  # noqa: BLE001
+                    val = {}
+                self.__dict__["all_tied_weights_keys"] = val
+            return val
+
+        def _atk_set(self, val):
+            self.__dict__["all_tied_weights_keys"] = val
+
+        PreTrainedModel.all_tied_weights_keys = property(_atk_get, _atk_set)
+        patched_pm = True
+    try:
+        yield
+    finally:
+        for n in added:
+            if hasattr(pu, n):
+                delattr(pu, n)
+        if patched_pm:
+            del PreTrainedModel.all_tied_weights_keys
+
+
+def _patch_legacy_pretrained(model):
+    """
+    transformers 5 removed a few PreTrainedModel helper methods that remote-code models
+    written for transformers 4 call inside forward() (NT v2 uses get_extended_attention_mask
+    and get_head_mask). Put encoder-only versions back on the loaded model's classes.
+    """
+    import torch
+    from transformers import PreTrainedModel
+
+    def get_extended_attention_mask(self, attention_mask, input_shape=None, device=None, dtype=None):
+        if dtype is None:
+            dtype = self.dtype
+        if attention_mask.dim() == 3:
+            ext = attention_mask[:, None, :, :]
+        elif attention_mask.dim() == 2:
+            ext = attention_mask[:, None, None, :]
+        else:
+            raise ValueError(f"Bad attention_mask shape {tuple(attention_mask.shape)}")
+        ext = ext.to(dtype=dtype)
+        return (1.0 - ext) * torch.finfo(dtype).min
+
+    def get_head_mask(self, head_mask, num_hidden_layers, is_attention_chunked=False):
+        if head_mask is None:
+            return [None] * num_hidden_layers
+        if head_mask.dim() == 1:
+            head_mask = head_mask[None, None, :, None, None].expand(num_hidden_layers, -1, -1, -1, -1)
+        elif head_mask.dim() == 2:
+            head_mask = head_mask[:, None, :, None, None]
+        head_mask = head_mask.to(dtype=self.dtype)
+        return head_mask
+
+    for m in model.modules():
+        if isinstance(m, PreTrainedModel):
+            cls = type(m)
+            if not hasattr(cls, "get_extended_attention_mask"):
+                cls.get_extended_attention_mask = get_extended_attention_mask
+            if not hasattr(cls, "get_head_mask"):
+                cls.get_head_mask = get_head_mask
+    return model
+
+
 def load_encoder(kind: str, name: str, device):
     """
     Load a DNA language model as a *feature extractor* (no language-modeling head
@@ -910,13 +1045,33 @@ def load_encoder(kind: str, name: str, device):
         last_err = None
         for remote in orders:
             try:
-                tok = AutoTokenizer.from_pretrained(name, trust_remote_code=remote)
-                model = _freeze(
-                    AutoModelForMaskedLM.from_pretrained(
-                        name, trust_remote_code=remote
-                    ),
-                    device,
-                )
+                with _tf_compat():
+                    tok = AutoTokenizer.from_pretrained(name, trust_remote_code=remote)
+                    kw = {}
+                    if remote:
+                        # transformers 5 no longer gives every config the old BERT-style
+                        # defaults that NT v2's remote code reads (config.is_decoder, ...).
+                        from transformers import AutoConfig
+
+                        cfg = AutoConfig.from_pretrained(name, trust_remote_code=True)
+                        for attr, default in (
+                            ("is_decoder", False),
+                            ("add_cross_attention", False),
+                            ("is_encoder_decoder", False),
+                            ("use_cache", False),
+                            ("output_attentions", False),
+                            ("output_hidden_states", False),
+                            ("chunk_size_feed_forward", 0),
+                        ):
+                            if not hasattr(cfg, attr):
+                                setattr(cfg, attr, default)
+                        kw["config"] = cfg
+                    model = AutoModelForMaskedLM.from_pretrained(
+                        name, trust_remote_code=remote, **kw
+                    )
+                    if remote:
+                        _patch_legacy_pretrained(model)
+                    model = _freeze(model, device)
                 break
             except (
                 Exception
@@ -934,8 +1089,18 @@ def load_encoder(kind: str, name: str, device):
             supports_layers=True,
         )
     remote = kind in ("dnabert2", "hyena")
-    tok = AutoTokenizer.from_pretrained(name, trust_remote_code=remote)
-    model = _freeze(AutoModel.from_pretrained(name, trust_remote_code=remote), device)
+    with _torch_jit_compat(), _tf_compat():
+        tok = AutoTokenizer.from_pretrained(name, trust_remote_code=remote)
+        kw = {}
+        if kind == "dnabert2":
+            # transformers > 4.28: the remote BertConfig must be the stock one, or
+            # AutoModel raises "config_class ... not consistent".
+            from transformers.models.bert.configuration_bert import BertConfig
+
+            kw["config"] = BertConfig.from_pretrained(name)
+        model = _freeze(
+            AutoModel.from_pretrained(name, trust_remote_code=remote, **kw), device
+        )
     return dict(
         kind=kind,
         name=name,
@@ -1029,9 +1194,12 @@ def fit_probe(Xtr, ytr, Xval, yval, Cs=(0.01, 0.1, 1.0, 10.0), seed: int = 0):
 
     best, best_auc = None, -1.0
     for C in Cs:
-        m = make_pipeline(
-            StandardScaler(), LogisticRegression(C=C, max_iter=2000, random_state=seed)
-        )
+        # scikit-learn 1.10 renamed C to alpha (alpha = 1 / C); older versions only know C.
+        if "alpha" in LogisticRegression().get_params():
+            lr = LogisticRegression(alpha=1.0 / C, max_iter=2000, random_state=seed)
+        else:
+            lr = LogisticRegression(C=C, max_iter=2000, random_state=seed)
+        m = make_pipeline(StandardScaler(), lr)
         m.fit(Xtr, ytr)
         auc = roc_auc_score(yval, m.predict_proba(Xval)[:, 1])
         if auc > best_auc:
@@ -1176,6 +1344,8 @@ def count_trainable(model) -> tuple:
 
 
 def _make_classifier_class():
+    import contextlib
+    import torch
     import torch.nn as nn
 
     class _SeqClassifier(nn.Module):
@@ -1185,14 +1355,29 @@ def _make_classifier_class():
             super().__init__()
             self.encoder = encoder
             self.head = nn.Linear(hidden, n_classes)
+            # True when no encoder weight learns: the encoder then runs without building
+            # a graph, so no activations are stored for backpropagation.
+            self.encoder_frozen = False
+            # torch.bfloat16 to run the encoder in mixed precision (None = full precision)
+            self.amp_dtype = None
+
+        def features(self, input_ids, attention_mask, keep=None):
+            amp = (
+                torch.autocast("cuda", dtype=self.amp_dtype)
+                if self.amp_dtype is not None
+                else contextlib.nullcontext()
+            )
+            grad = torch.no_grad() if self.encoder_frozen else contextlib.nullcontext()
+            with grad, amp:
+                h = self.encoder(
+                    input_ids=input_ids, attention_mask=attention_mask
+                ).last_hidden_state
+            h = h.float()  # pooling and the head always run in full precision
+            w = (attention_mask if keep is None else keep).unsqueeze(-1).to(h.dtype)
+            return (h * w).sum(1) / w.sum(1).clamp(min=1.0)
 
         def forward(self, input_ids, attention_mask, keep=None):
-            h = self.encoder(
-                input_ids=input_ids, attention_mask=attention_mask
-            ).last_hidden_state
-            w = (attention_mask if keep is None else keep).unsqueeze(-1).to(h.dtype)
-            pooled = (h * w).sum(1) / w.sum(1).clamp(min=1.0)
-            return self.head(pooled)
+            return self.head(self.features(input_ids, attention_mask, keep))
 
     return _SeqClassifier
 
@@ -1212,6 +1397,9 @@ def finetune_classifier(
     max_tokens=None,
     patience: int = 2,
     log=print,
+    grad_checkpoint: bool = False,
+    amp: bool = True,
+    feature_cache=None,
 ):
     """
     Fine-tune a copy of the encoder in `bundle` on (seq,label) rows.  mode='lora': only
@@ -1220,8 +1408,24 @@ def finetune_classifier(
     training loop (a fair control).
     Early stopping on validation AUC. Returns dict(test_prob=..., val_auc=...,
     trainable=..., total=..., epochs_run=...).
+
+    Speed and memory:
+      * mode='head': the encoder is frozen, so every sequence's pooled embedding is
+        computed ONCE (no gradients) and the head trains on those vectors: the same
+        optimizer, batches and epochs as before, without re-running the 500M-parameter
+        encoder every epoch. Pass one `feature_cache` dict to several calls to share the
+        vectors between them (it maps sequence -> embedding).
+      * amp=True: on a GPU with bfloat16, the encoder runs in mixed precision (the
+        pooling, head and loss stay in float32), and float32 matrix multiplications may
+        use TensorFloat-32. Several times faster than full precision; the AUCs change
+        only in the third decimal.
+      * grad_checkpoint (LoRA): False stores every layer's activations (about 7 GB for
+        the 500M Nucleotide Transformer at batch size 16). Set True to recompute them
+        during the backward pass instead: about 25% slower, much less GPU memory, for
+        a GPU that runs out of memory.
     """
     import copy
+    import gc
     import torch
     import torch.nn as nn
     from sklearn.metrics import roc_auc_score
@@ -1231,81 +1435,144 @@ def finetune_classifier(
             "finetune_classifier is written for the Nucleotide Transformer (query/value attention layers)."
         )
     device = bundle["device"]
+    on_gpu = getattr(device, "type", str(device)) == "cuda"
+    amp_dtype, prev_precision = None, None
+    if on_gpu:
+        # free whatever an earlier arm or cell left behind, and measure this run's peak
+        gc.collect()
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats()
+        prev_precision = torch.get_float32_matmul_precision()
+        if amp:
+            torch.set_float32_matmul_precision("high")
+            if torch.cuda.is_bf16_supported():
+                amp_dtype = torch.bfloat16
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
-    enc = copy.deepcopy(bundle["model"]).to(device)
-    for p in enc.parameters():
-        p.requires_grad_(False)
-    if mode == "lora":
-        add_lora(enc, r=r, alpha=alpha)
-        enc.to(device)
-    hidden = int(enc.config.hidden_size)
-    model = _make_classifier_class()(enc, hidden).to(device)
-    params = [p for p in model.parameters() if p.requires_grad]
-    trainable, total = count_trainable(model)
-    opt = torch.optim.AdamW(params, lr=lr, weight_decay=0.01)
-    train_names = {n for n, p in model.named_parameters() if p.requires_grad}
-    tok = bundle["tok"]
-    special = set(getattr(tok, "all_special_ids", []) or [])
+    try:
+        if mode == "lora":
+            enc = copy.deepcopy(bundle["model"]).to(device)
+            for p in enc.parameters():
+                p.requires_grad_(False)
+            add_lora(enc, r=r, alpha=alpha)
+            enc.to(device)
+        else:
+            enc = bundle["model"]  # frozen, evaluated and never modified: no copy needed
+        hidden = int(enc.config.hidden_size)
+        model = _make_classifier_class()(enc, hidden).to(device)
+        model.encoder_frozen = mode != "lora"
+        model.amp_dtype = amp_dtype
+        if mode == "lora" and grad_checkpoint:
+            try:
+                enc.gradient_checkpointing_enable(
+                    gradient_checkpointing_kwargs={"use_reentrant": False}
+                )
+            except Exception:  # noqa: BLE001 - an encoder without support just uses more memory
+                pass
+        params = [p for p in model.parameters() if p.requires_grad]
+        trainable, total = count_trainable(model)
+        opt = torch.optim.AdamW(params, lr=lr, weight_decay=0.01)
+        train_names = {n for n, p in model.named_parameters() if p.requires_grad}
+        tok = bundle["tok"]
+        special = set(getattr(tok, "all_special_ids", []) or [])
+        cache = feature_cache if feature_cache is not None else {}
 
-    def batches(df, shuffle):
-        idx = rng.permutation(len(df)) if shuffle else np.arange(len(df))
-        for s in range(0, len(df), batch_size):
-            part = df.iloc[idx[s : s + batch_size]]
-            enc_ = _tokenize_batch(bundle, part["seq"].tolist(), max_tokens)
+        def tokenize(seqs):
+            enc_ = _tokenize_batch(bundle, seqs, max_tokens)
             ids, att = enc_["input_ids"].to(device), enc_["attention_mask"].to(device)
             keep = att.clone()
             for sid in special:
                 keep = keep * (ids != sid)
-            yield ids, att, keep, torch.tensor(part["label"].to_numpy()).to(device)
+            return ids, att, keep
 
-    def predict(net, df):
-        net.eval()
-        out = []
-        with torch.no_grad():
-            for ids, att, keep, _ in batches(df, False):
-                out.append(
-                    torch.softmax(net(ids, att, keep).float(), -1)[:, 1].cpu().numpy()
-                )
-        return np.concatenate(out)
+        def feats(df):
+            """Pooled embeddings of df's sequences from the frozen encoder (cached)."""
+            seqs = df["seq"].tolist()
+            todo = list(dict.fromkeys(s for s in seqs if s not in cache))
+            step = max(32, 2 * batch_size)
+            for s in range(0, len(todo), step):
+                part = todo[s : s + step]
+                with torch.no_grad():
+                    f = model.features(*tokenize(part)).cpu().numpy()
+                for q, v in zip(part, f):
+                    cache[q] = v
+            return torch.from_numpy(np.stack([cache[q] for q in seqs])).to(device)
 
-    best_auc, best_state, bad, ran = -1.0, None, 0, 0
-    for ep in range(epochs):
-        model.train()
-        losses = []
-        for ids, att, keep, y in batches(train_df, True):
-            loss = nn.functional.cross_entropy(model(ids, att, keep).float(), y)
-            opt.zero_grad()
-            loss.backward()
-            opt.step()
-            losses.append(loss.item())
-        ran += 1
-        vauc = roc_auc_score(val_df["label"], predict(model, val_df))
-        log(
-            f"   epoch {ep + 1}/{epochs}: train loss {np.mean(losses):.3f} | validation AUC {vauc:.3f}"
+        def batches(df, shuffle):
+            idx = rng.permutation(len(df)) if shuffle else np.arange(len(df))
+            y_all = torch.tensor(df["label"].to_numpy()).to(device)
+            if mode == "head":
+                F = feats(df)
+                for s in range(0, len(df), batch_size):
+                    sel = torch.as_tensor(idx[s : s + batch_size], device=device)
+                    yield (F[sel],), y_all[sel]
+            else:
+                for s in range(0, len(df), batch_size):
+                    part = df.iloc[idx[s : s + batch_size]]
+                    yield tokenize(part["seq"].tolist()), torch.tensor(
+                        part["label"].to_numpy()
+                    ).to(device)
+
+        def logits_of(inp):
+            return model.head(inp[0]) if mode == "head" else model(*inp)
+
+        def predict(df):
+            if mode == "lora":
+                model.eval()
+            out = []
+            with torch.no_grad():
+                for inp, _ in batches(df, False):
+                    out.append(
+                        torch.softmax(logits_of(inp).float(), -1)[:, 1].cpu().numpy()
+                    )
+            return np.concatenate(out)
+
+        best_auc, best_state, bad, ran = -1.0, None, 0, 0
+        for ep in range(epochs):
+            if mode == "lora":
+                model.train()
+            losses = []
+            for inp, y in batches(train_df, True):
+                loss = nn.functional.cross_entropy(logits_of(inp).float(), y)
+                opt.zero_grad()
+                loss.backward()
+                opt.step()
+                losses.append(loss.item())
+            ran += 1
+            vauc = roc_auc_score(val_df["label"], predict(val_df))
+            log(
+                f"   epoch {ep + 1}/{epochs}: train loss {np.mean(losses):.3f} | validation AUC {vauc:.3f}"
+            )
+            if vauc > best_auc:
+                best_auc, bad = vauc, 0
+                best_state = {
+                    k: v.detach().clone()
+                    for k, v in model.state_dict().items()
+                    if k in train_names
+                }
+            else:
+                bad += 1
+                if bad >= patience:
+                    break
+        if best_state is not None:
+            model.load_state_dict(best_state, strict=False)
+        res = dict(
+            test_prob=predict(test_df),
+            val_auc=float(best_auc),
+            trainable=trainable,
+            total=total,
+            epochs_run=ran,
         )
-        if vauc > best_auc:
-            best_auc, bad = vauc, 0
-            best_state = {
-                k: v.detach().clone()
-                for k, v in model.state_dict().items()
-                if k in train_names
-            }
-        else:
-            bad += 1
-            if bad >= patience:
-                break
-    if best_state is not None:
-        model.load_state_dict(best_state, strict=False)
-    res = dict(
-        test_prob=predict(model, test_df),
-        val_auc=float(best_auc),
-        trainable=trainable,
-        total=total,
-        epochs_run=ran,
-    )
-    del model, enc, opt
-    return res
+        del model, enc, opt, params, best_state
+        if on_gpu:
+            res["peak_gpu_gb"] = torch.cuda.max_memory_allocated() / 2**30
+            log(f"   peak GPU memory {res['peak_gpu_gb']:.1f} GB")
+            gc.collect()
+            torch.cuda.empty_cache()
+        return res
+    finally:
+        if prev_precision is not None:
+            torch.set_float32_matmul_precision(prev_precision)
 
 
 def embed_cached(
@@ -1377,7 +1644,7 @@ def kmer_probe_scores(
 # ======================================================================================
 # 9. Newer models: Nucleotide Transformer v3 (masked, single-nucleotide) and Evo 2
 # (causal, single-nucleotide)
-# Used by DNA_05. NOT exercised against the real checkpoints when this was written (no
+# Used by the retired DNA_05 notebook (now in _to_delete/dna_notebooks). NOT exercised against the real checkpoints when this was written (no
 # Hugging Face access on
 # the authoring machine): the logic is tested with tiny random stand-in models, see the
 # notes in README.md.
@@ -1428,23 +1695,25 @@ def ntv3_snv_llr(bundle, seq: str, batch_size: int = 16, progress=None) -> np.nd
 
     tok, model, device = bundle["tok"], bundle["model"], bundle["device"]
     L = len(seq)
-    enc = tok(
-        seq,
-        add_special_tokens=False,
-        padding=True,
-        pad_to_multiple_of=128,
-        return_tensors="pt",
-    )
-    ids = enc["input_ids"][0].cpu().numpy().astype(np.int64)
-    att = (
-        enc["attention_mask"][0].cpu().numpy()
-        if "attention_mask" in enc
-        else np.ones_like(ids)
-    )
-    if int(att.sum()) != L:
+    # Tokenize WITHOUT padding and pad here. Tokenizer releases differ in whether (and how)
+    # they pad, so we do not depend on that: the token count is checked directly.
+    enc = tok(seq, add_special_tokens=False)
+    real = np.asarray(enc["input_ids"], dtype=np.int64).reshape(-1)
+    if len(real) != L:
         raise ValueError(
-            "Tokenizer did not give one token per base (check the sequence for odd characters)."
+            f"Tokenizer did not give one token per base: {L} bases -> {len(real)} tokens "
+            f"(first tokens: {tok.convert_ids_to_tokens(real[:8].tolist())})."
         )
+    # Pad with N (an unknown base) that the model is allowed to see. Do NOT pad with <pad> and
+    # mask it out: checked on real NTv3 weights (ntv3_diagnostic.py), that gives nonsense
+    # (log-probabilities around -20000, forward/reverse-complement agreement ~0.05), while
+    # N padding or cropping to a multiple of 128 gives sensible, strand-consistent scores.
+    n_id = tok("N", add_special_tokens=False)["input_ids"]
+    if len(n_id) != 1:
+        raise ValueError(f"Expected one token for 'N', got {n_id}.")
+    n_pad = (-L) % 128  # the model needs a length that is a multiple of 128
+    ids = np.concatenate([real, np.full(n_pad, int(n_id[0]), dtype=np.int64)])
+    att = np.ones(L + n_pad, dtype=np.int64)
     base_ids = np.array(bundle["base_ids"])
     out = np.full((L, 4), np.nan)
     todo = [p for p in range(L) if seq[p] in BASE_INDEX]
@@ -1565,7 +1834,7 @@ def scorer_for(bundle, frames=(0, 3), batch_size: int = 32):
     if kind == "ntv3":
         return (
             lambda s: ntv3_snv_llr(bundle, s, batch_size=max(1, batch_size // 2))
-        ), "ntv3|masked-position|v1"
+        ), "ntv3|masked-position|npad-v2"  # v2: N padding (v1 used <pad>+mask; its cached scores are wrong)
     if kind in ("hyena", "evo2"):
         return (
             lambda s: causal_snv_llr(bundle, s, batch_size=batch_size)
@@ -1574,7 +1843,7 @@ def scorer_for(bundle, frames=(0, 3), batch_size: int = 32):
 
 
 # ======================================================================================
-# 10. Plant regulatory sequences (Plant Genomic Benchmark; used by DNA_06)
+# 10. Plant regulatory sequences (Plant Genomic Benchmark; used by DNA_04)
 # NOT exercised against the real hub download when this was written (no Hugging Face
 # access on the authoring
 # machine). The column names of the hub files were not available either, so the loader
@@ -1661,6 +1930,93 @@ def _standardise_plant(df: pd.DataFrame, regression: bool) -> pd.DataFrame:
         }
     )
     return out.reset_index(drop=True)
+
+
+# --- Plant Genomic Benchmark splice sites (FASTA files, millions of windows) -----------
+_SPLICE_LABELS = {
+    "1": 1, "0": 0, "pos": 1, "positive": 1, "true": 1, "neg": 0, "negative": 0, "false": 0,
+}
+
+
+def parse_splice_label(header: str) -> int:
+    """Read the class from a FASTA header such as '>chrom1_72669|1' (the last explicit
+    0/1, pos/neg or true/false token wins)."""
+    toks = re.split(r"[\s|,;:_=/>]+", header.lower())
+    hits = [_SPLICE_LABELS[t] for t in toks if t in _SPLICE_LABELS]
+    if not hits:
+        raise ValueError(
+            f"No label found in FASTA header {header!r}; edit parse_splice_label() for this format."
+        )
+    return hits[-1]
+
+
+def locate_or_download_splice(site: str, split: str, search_dirs, local_dir=None, log=print) -> Path:
+    """
+    Path of `arabidopsis_thaliana_<site>_<split>.fa` (site = 'donor' | 'acceptor',
+    split = 'train' | 'test') from the Plant Genomic Benchmark. Looks in the pre-staged
+    folders (directly, or in a 'plant_genomic_benchmark', 'splicing' or 'plant' subfolder),
+    then the local data folder, and only then downloads it from the Hugging Face hub
+    (the training files are 0.7 to 1.1 GB, the test files 0.1 to 0.2 GB).
+    """
+    fname = f"arabidopsis_thaliana_{site}_{split}.fa"
+    bases = list(clean_dirs(search_dirs))
+    if local_dir is not None:
+        bases.append(Path(local_dir))
+    for base in bases:
+        for sub in ("", "plant_genomic_benchmark", "splicing", "plant"):
+            f = base / sub / fname
+            if f.is_file():
+                log(f"✅ {fname}: found in {f.parent}")
+                return f
+    log(f"⬇️  {fname} is not pre-staged; downloading it from the Hugging Face hub ({PGB_REPO}).")
+    from huggingface_hub import hf_hub_download
+
+    return Path(
+        hf_hub_download(repo_id=PGB_REPO, repo_type="dataset", filename=f"splicing/{fname}")
+    )
+
+
+def sample_splice_fasta(path, per_class: int, seed: int = 0):
+    """
+    One pass over a splice-site FASTA, keeping a uniform random sample of `per_class`
+    sequences of each class (reservoir sampling, so millions of records never sit in
+    memory). Sequences with symbols other than ACGT are skipped, so token positions stay
+    aligned later. Returns ({0: [seq, ...], 1: [seq, ...]}, {class: n_seen}, n_skipped).
+    """
+    import random
+
+    rng = random.Random(seed)
+    res, seen = {0: [], 1: []}, {0: 0, 1: 0}
+    skipped = 0
+    header, parts = None, []
+
+    def add(h, seq):
+        nonlocal skipped
+        seq = seq.upper()
+        if set(seq) - set("ACGT"):
+            skipped += 1
+            return
+        lab = parse_splice_label(h)
+        seen[lab] += 1
+        r = res[lab]
+        if len(r) < per_class:
+            r.append(seq)
+        else:
+            j = rng.randrange(seen[lab])
+            if j < per_class:
+                r[j] = seq
+
+    with open(path) as f:
+        for line in f:
+            if line.startswith(">"):
+                if header is not None:
+                    add(header, "".join(parts))
+                header, parts = line.strip(), []
+            else:
+                parts.append(line.strip())
+    if header is not None:
+        add(header, "".join(parts))
+    return res, seen, skipped
 
 
 def _find_plant_files(name: str, base: Path):

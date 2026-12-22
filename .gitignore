@@ -143,6 +143,7 @@ venv/
 ENV/
 env.bak/
 venv.bak/
+uv.lock
 
 # Spyder project settings
 .spyderproject
@@ -205,3 +206,12 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+
+
+# Downloaded data and outputs
+/01_Pfam_Classification/data/**/*.tsv
+/01_Pfam_Classification/pfam_data_prep/
+pfam_summary.json
+pfam_results/
+dna_results/
+data/
