@@ -1149,7 +1149,11 @@ def embed_sequences(
         for s in it:
             enc = _tokenize_batch(bundle, seqs[s : s + batch_size], max_tokens)
             ids = enc["input_ids"].to(device)
-            att = enc["attention_mask"].to(device)
+            if "attention_mask" in enc:
+                att = enc["attention_mask"].to(device)
+            else:  # some custom tokenizers (HyenaDNA) return no mask: derive it from the pad id
+                pad = getattr(tok, "pad_token_id", None)
+                att = (ids != pad).long() if pad is not None else torch.ones_like(ids)
             keep = att.clone()
             for sid in special:
                 keep = keep * (ids != sid)

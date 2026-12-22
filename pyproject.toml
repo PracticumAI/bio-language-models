@@ -37,6 +37,7 @@ dependencies = [
     "sentencepiece",
     "protobuf",
     "biopython",
+    "einops",
     "datasets>=3.2,<4",
     "peft",
 ]
